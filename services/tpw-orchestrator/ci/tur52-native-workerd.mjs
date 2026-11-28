@@ -40,7 +40,7 @@ export default {async fetch(request:Request){
  return (m[1]==='tpw-ci-signed'?signed:interactive)(request,{params:Promise.resolve({locale:m[2]})});
 }};`);
   phase='BUNDLE';
-  const result=await esbuild.build({entryPoints:[join(tmp,'entry.ts')],outfile:join(tmp,'worker.mjs'),bundle:true,platform:'browser',format:'esm',target:'es2022',jsx:'automatic',conditions:['workerd','worker','browser'],define:{'process.env.NODE_ENV':'"production"'},external:['cloudflare:workers'],metafile:true,logLevel:'silent',plugins:[{name:'explicit-react-edge',setup(build){build.onResolve({filter:/^react-dom\\/server$/},()=>({path:edge}))}}]});
+  const result=await esbuild.build({entryPoints:[join(tmp,'entry.ts')],outfile:join(tmp,'worker.mjs'),bundle:true,platform:'browser',format:'esm',target:'es2022',jsx:'automatic',conditions:['workerd','worker','browser'],define:{'process.env.NODE_ENV':'"production"'},external:['cloudflare:workers'],metafile:true,logLevel:'silent',plugins:[{name:'explicit-react-edge',setup(build){build.onResolve({filter:/^react-dom\/server$/},()=>({path:edge}))}}]});
   const inputs=Object.keys(result.metafile.inputs);
   assert.ok(inputs.some(x=>/react-dom-server[^/]*edge/.test(x)),'EDGE_REACT_NOT_BUNDLED');
   assert.ok(!inputs.some(x=>/react-dom-server[^/]*node/.test(x)),'NODE_REACT_BUNDLED');
