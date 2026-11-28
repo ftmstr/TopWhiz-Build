@@ -13,6 +13,7 @@ import {testRevisionAuthority} from './tur63-revision-acceptance.mjs';
 import {openRootAuthority,testRootAuthority} from './tur65-root-pg.mjs';
 import {openWitnesses,testWitnesses} from './tur67-witness-acceptance.mjs';
 import {openMembership,testMembership} from './tur69-membership-acceptance.mjs';
+import {openProgress,testProgress} from './tur71-progress-acceptance.mjs';
 const tables=['tpw_stage','tpw_hourly_run','tpw_device_variants','tpw_device_revisions','tpw_revision_heads','tpw_revision_approvals','tpw_source_rights','tpw_revision_revocations','tpw_revision_operations','tpw_revision_authority','tpw_revision_authority_events','tpw_news_projection_ops','tpw_news_projection_rows','tpw_news_projection_head','tpw_device_evidence'];
 async function snapshot(db){
  const names=await db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tpw_%' ORDER BY name").all();
@@ -27,7 +28,7 @@ async function restore(db,s){
 }
 const keyPin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-export async function runAntiRollback({root,source,token,require,dir,sha,signedFixture,revisionOnly=false,rootOnly=false,witnessOnly=false,membershipOnly=false}){
+export async function runAntiRollback({root,source,token,require,dir,sha,signedFixture,revisionOnly=false,rootOnly=false,witnessOnly=false,membershipOnly=false,progressOnly=false}){
  const tmp=mkdtempSync(join(root,'apps/web/ci/.tpw-anti-rollback-'));
  let auth,content,seed,browser,rootAuthority,phase='RESOLVE',mode='normal',last,barrier;
  const counts={authorityCalls:0,globalDenied:0,hostDtoCalls:0,hostHtmlCalls:0},cases=[],proofs=new Map(),visuals=[];
@@ -90,7 +91,7 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
   if(witnessOnly){
    phase='WITNESS_BOOT';
    assert.ok(rootAuthority);
-   witnesses=await (membershipOnly?openMembership:openWitnesses)({ci,tmp,common,baseWorker,esbuild,Miniflare,convertV4MiniflareOptions,Resp,issuerPin:vars.TPW_ROOT_ISSUER_PIN,existingPins:[...pins,vars.TPW_SYNC_CI_PUBLIC_KEY,vars.TPW_SYNC_AUTHORITY_PUBLIC_KEY,vars.TPW_CHECKPOINT_PUBLIC_KEY,vars.TPW_ROOT_ISSUER_PIN,vars.TPW_ROOT_READER_PIN]});
+   witnesses=await (progressOnly?openProgress:membershipOnly?openMembership:openWitnesses)({ci,tmp,common,baseWorker,esbuild,Miniflare,convertV4MiniflareOptions,Resp,issuerPin:vars.TPW_ROOT_ISSUER_PIN,existingPins:[...pins,vars.TPW_SYNC_CI_PUBLIC_KEY,vars.TPW_SYNC_AUTHORITY_PUBLIC_KEY,vars.TPW_CHECKPOINT_PUBLIC_KEY,vars.TPW_ROOT_ISSUER_PIN,vars.TPW_ROOT_READER_PIN]});
    const closeRoot=rootAuthority.close;rootAuthority.close=async()=>{try{await witnesses.close()}finally{await closeRoot()}};
    Object.assign(vars,witnesses.bindings);
   }
@@ -132,14 +133,14 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
   }
   assert.equal(visuals.length,16);const chromium=browser.version();await browser.close();browser=undefined;
   if(rootOnly){
-   phase=membershipOnly?'TUR69_MEMBERSHIP':witnessOnly?'TUR67_WITNESS_AUTHORITY':'TUR65_ROOT_AUTHORITY';
-   const boundary=membershipOnly?await testMembership({witnesses,rootAuthority,checked}):witnessOnly?await testWitnesses({witnesses,rootAuthority,db,adb,seed,state,init,old,snapshot,restore,advance,checked}):await testRootAuthority({rootAuthority,db,adb,seed,state,init,old,snapshot,restore,advance,checked});
+   phase=progressOnly?'TUR71_PROGRESS':membershipOnly?'TUR69_MEMBERSHIP':witnessOnly?'TUR67_WITNESS_AUTHORITY':'TUR65_ROOT_AUTHORITY';
+   const boundary=progressOnly?await testProgress({witnesses,rootAuthority,db,adb,seed,state,init,old,snapshot,restore,advance,checked}):membershipOnly?await testMembership({witnesses,rootAuthority,checked}):witnessOnly?await testWitnesses({witnesses,rootAuthority,db,adb,seed,state,init,old,snapshot,restore,advance,checked}):await testRootAuthority({rootAuthority,db,adb,seed,state,init,old,snapshot,restore,advance,checked});
    assert.equal(seed.reads(),0);assert.equal(seed.diagnostics().requests,0);assert.equal(counts.globalDenied,0);
    phase='CLEANUP';await rootAuthority.close();rootAuthority=undefined;await seed.close();seed=undefined;await content.dispose();content=undefined;await auth.dispose();auth=undefined;
    for(const url of [base+'/tpw-ci-signed/tr','http://127.0.0.1:3119/checkpoint','http://127.0.0.1:3135/read'])await assert.rejects(fetch(url,{signal:AbortSignal.timeout(3000)}));
-   writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime:membershipOnly?'native-membership':witnessOnly?'native-witness-quorum':'native-pg16-root',chromium,visualState:membershipOnly?'BASELINE_BEFORE_MEMBERSHIP_TESTS':witnessOnly?'BASELINE_BEFORE_WITNESS_TESTS':'BASELINE_BEFORE_ROOT_TESTS',evidence:visuals},null,2)+'\n');
-   writeFileSync(join(dir,membershipOnly?'membership-boundary.json':witnessOnly?'witness-authority-boundary.json':'root-authority-boundary.json'),JSON.stringify({head:sha,...boundary,counts,portsClosed:true,productionIAM:'NOT_VERIFIED',physicalCloudflareBackupRestore:'NOT_VERIFIED',productionClock:'NOT_VERIFIED',receiverLastByte:'NOT_VERIFIED',hydration:'NOT_RUN',release:'HARD_NO_GO'},null,2)+'\n');
-   console.log(membershipOnly?'PASS TUR69 fixed-root joint membership experiment; shared-admin rollback BLOCKED':witnessOnly?'PASS TUR67 conditional 3-of-4 witness acceptance; shared-admin rollback remains BLOCKED':'PASS TUR65 restricted PG16 root acceptance; root owner and superuser co-rollback remain BLOCKED');return;
+   writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime:progressOnly?'native-post-rotation':membershipOnly?'native-membership':witnessOnly?'native-witness-quorum':'native-pg16-root',chromium,visualState:progressOnly?'BASELINE_BEFORE_PROGRESS_TESTS':membershipOnly?'BASELINE_BEFORE_MEMBERSHIP_TESTS':witnessOnly?'BASELINE_BEFORE_WITNESS_TESTS':'BASELINE_BEFORE_ROOT_TESTS',evidence:visuals},null,2)+'\n');
+   writeFileSync(join(dir,progressOnly?'progress-boundary.json':membershipOnly?'membership-boundary.json':witnessOnly?'witness-authority-boundary.json':'root-authority-boundary.json'),JSON.stringify({head:sha,...boundary,counts,portsClosed:true,productionIAM:'NOT_VERIFIED',physicalCloudflareBackupRestore:'NOT_VERIFIED',productionClock:'NOT_VERIFIED',receiverLastByte:'NOT_VERIFIED',hydration:'NOT_RUN',release:'HARD_NO_GO'},null,2)+'\n');
+   console.log(progressOnly?'PASS TUR71 post-rotation progression and bounded retry; common admin remains BLOCKED':membershipOnly?'PASS TUR69 fixed-root joint membership experiment; shared-admin rollback BLOCKED':witnessOnly?'PASS TUR67 conditional 3-of-4 witness acceptance; shared-admin rollback remains BLOCKED':'PASS TUR65 restricted PG16 root acceptance; root owner and superuser co-rollback remain BLOCKED');return;
   }
   if(revisionOnly){
    phase='TUR63_REVISION_AUTHORITY';

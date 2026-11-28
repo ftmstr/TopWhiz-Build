@@ -418,6 +418,32 @@ jobs:
             ${{ runner.temp }}/tpw69-membership/*.png
             ${{ runner.temp }}/tpw69-membership/*.json
 
+      - name: TUR71 post-rotation root progression and bounded ACK recovery
+        env:
+          TOPWHIZ_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOPWHIZ_PROGRESS_ONLY: '1'
+          TUR65_DISPOSABLE_PG16: '1'
+          TUR65_DATABASE_URL: postgresql://topwhiz_test:synthetic_test_password@127.0.0.1:5432/topwhiz_test
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+          NEXT_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          node services/tpw-orchestrator/ci/tur37-signed-runtime.mjs "$RUNNER_TEMP/tpw71-progress"
+          node services/tpw-orchestrator/ci/tur71-offline-verify.mjs "$RUNNER_TEMP/tpw71-progress/progress-boundary.json"
+          test ! -e apps/web/app/tpw-ci-signed
+          test ! -e apps/web/app/tpw-ci-interactive
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
+      - name: Upload TUR71 progress evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur71-progress
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tpw71-progress/*.png
+            ${{ runner.temp }}/tpw71-progress/*.json
+
   windows-unified-demo:
     needs: synthetic-safety
     runs-on: windows-2025

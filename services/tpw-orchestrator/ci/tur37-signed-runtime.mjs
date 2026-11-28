@@ -295,8 +295,8 @@ async function testRuntime(runtime,fixture,base,dir){
   console.log('PASS renderer '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
-if(process.env.TOPWHIZ_ANTI_ROLLBACK_ONLY==='1'||process.env.TOPWHIZ_REVISION_ONLY==='1'||process.env.TOPWHIZ_ROOT_ONLY==='1'||process.env.TOPWHIZ_WITNESS_ONLY==='1'||process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1'){
- await runAntiRollback({root,source,token,require,dir:out,sha,signedFixture,revisionOnly:process.env.TOPWHIZ_REVISION_ONLY==='1',rootOnly:process.env.TOPWHIZ_ROOT_ONLY==='1'||process.env.TOPWHIZ_WITNESS_ONLY==='1'||process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1',witnessOnly:process.env.TOPWHIZ_WITNESS_ONLY==='1'||process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1',membershipOnly:process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1'});
+if(process.env.TOPWHIZ_ANTI_ROLLBACK_ONLY==='1'||process.env.TOPWHIZ_REVISION_ONLY==='1'||process.env.TOPWHIZ_ROOT_ONLY==='1'||process.env.TOPWHIZ_WITNESS_ONLY==='1'||process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1'||process.env.TOPWHIZ_PROGRESS_ONLY==='1'){
+ await runAntiRollback({root,source,token,require,dir:out,sha,signedFixture,revisionOnly:process.env.TOPWHIZ_REVISION_ONLY==='1',rootOnly:process.env.TOPWHIZ_ROOT_ONLY==='1'||process.env.TOPWHIZ_WITNESS_ONLY==='1'||process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1'||process.env.TOPWHIZ_PROGRESS_ONLY==='1',witnessOnly:process.env.TOPWHIZ_WITNESS_ONLY==='1'||process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1'||process.env.TOPWHIZ_PROGRESS_ONLY==='1',membershipOnly:process.env.TOPWHIZ_MEMBERSHIP_ONLY==='1'||process.env.TOPWHIZ_PROGRESS_ONLY==='1',progressOnly:process.env.TOPWHIZ_PROGRESS_ONLY==='1'});
 }else if(process.env.TOPWHIZ_NATIVE_D1_ONLY==='1'){
  const proc=await launchNativeD1({root,source,token,require,dir:out,sha,signedFixture});
  try{await testRuntime('native-d1',proc.fixture,proc.base,join(out,'native-d1'));assert.equal(proc.counts.globalDenied,0);assert.equal(proc.fixture.diagnostics().requests,0);await proc.finish();console.log('PASS TUR56 native D1 and Worker crypto request-time acceptance; no DTO host calls');}
