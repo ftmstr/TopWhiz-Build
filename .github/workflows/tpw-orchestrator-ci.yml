@@ -472,6 +472,30 @@ jobs:
             ${{ runner.temp }}/tpw73-crash/*.png
             ${{ runner.temp }}/tpw73-crash/*.json
 
+      - name: TUR76 real TCP receiver and signed PG16 revocation boundary
+        env:
+          TOPWHIZ_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TUR65_DISPOSABLE_PG16: '1'
+          TUR65_DATABASE_URL: postgresql://topwhiz_test:synthetic_test_password@127.0.0.1:5432/topwhiz_test
+          TOPWHIZ_CMS_API_BASE: ''
+          TOPWHIZ_CMS_API_HOST: ''
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+          NEXT_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          node services/tpw-orchestrator/ci/tur76-receiver-runtime.mjs "$RUNNER_TEMP/tpw76-receiver"
+          node services/tpw-orchestrator/ci/tur76-offline-verify.mjs "$RUNNER_TEMP/tpw76-receiver/receiver-boundary.json"
+          test ! -e apps/web/app/tpw-ci-receiver
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
+      - name: Upload TUR76 receiver boundary evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur76-receiver-boundary
+          if-no-files-found: error
+          path: ${{ runner.temp }}/tpw76-receiver/receiver-boundary.json
+
   windows-unified-demo:
     needs: synthetic-safety
     runs-on: windows-2025
