@@ -2,17 +2,20 @@
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,randomBytes,sign,verify} from 'node:crypto';
 import {join} from 'node:path';
+import {readFileSync} from 'node:fs';
+import {openCrashProcess} from './tur73-crash-parent.mjs';
 import {canonicalBytes,canonicalHash} from '../src/canonical.mjs';
 import {rootStateMessage} from './tur65-root-read.mjs';
 import {memberHash,transitionMessage} from './tur69-membership-read.mjs';
 import {liveProgress as liveMessage,ZERO,rootPoint} from './tur71-progress-read.mjs';
 const pin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
 export async function openProgress({ci,tmp,common,baseWorker,esbuild,Miniflare,convertV4MiniflareOptions,Resp,existingPins,issuerPin}){
+ const crashMode=process.env.TOPWHIZ_CRASH_PROCESS==='1',crashProcesses=new Map(),lifecycle=[];
  const keys=Array.from({length:5},()=>generateKeyPairSync('ed25519')),pins=keys.map(pin),instances=[],dbs=[],modes=Array(5).fill('normal'),last=[],counts=Array(5).fill(0),evidence=[];
  assert.equal(new Set([...existingPins,...pins]).size,13);
  const pinBindings=Object.fromEntries(pins.map((p,i)=>['TPW_MEMBER_PIN_'+i,p])),bindings={...pinBindings,TPW_CI_PROGRESS_REQUIRED:'1'},services={};
  const url=i=>'http://127.0.0.1:'+(3121+i);let closed=false,initialConfig,oldRows,root;
- const close=async()=>{if(closed)return;closed=true;await Promise.all(instances.map(x=>x.dispose()));for(let i=0;i<instances.length;i++)await assert.rejects(fetch(url(i)+'/read',{signal:AbortSignal.timeout(3000)}))};
+ const close=async()=>{if(closed)return;closed=true;await Promise.all([...instances.map(x=>x.dispose()),...Array.from(crashProcesses.values(),x=>x.close())]);for(let i=0;i<6;i++)await assert.rejects(fetch(url(i)+'/read',{signal:AbortSignal.timeout(3000)}))};
  const request=async(i,path,body)=>{const res=await fetch(url(i)+path,{...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(5000)});const raw=await res.text();return {status:res.status,value:raw?JSON.parse(raw):null}};
  const archive=(id,message,signature)=>{assert.ok(verify(null,canonicalBytes(message),keys[id].publicKey,Buffer.from(signature,'base64url')));evidence.push({id,pin:pins[id],message,signature})};
  const vote=async(i,t)=>{const r=await request(i,'/vote',t);if(r.status===200){assert.equal(r.value.id,i);archive(i,transitionMessage(t,i),r.value.signature)}return r};
@@ -22,9 +25,23 @@ export async function openProgress({ci,tmp,common,baseWorker,esbuild,Miniflare,c
  const restoreConfig=async r=>{await dbs[5].prepare('UPDATE config SET epoch=?,certificate=?,serial=?,digest=?,fence=?,cert_hash=?,chain=? WHERE singleton=1').bind(r.epoch,r.certificate,r.serial,r.digest,r.fence,r.cert_hash,r.chain).run();assert.deepEqual(await config(),r)};
  try{
   await esbuild.build({...common,entryPoints:[join(ci,'tur71-progress-worker.mjs')],outfile:join(tmp,'membership.mjs')});
+  if(crashMode){
+   let source=readFileSync(join(ci,'tur71-progress-worker.mjs'),'utf8');
+   const insert=(a,b)=>{assert.equal(source.split(a).length,2);source=source.replace(a,()=>b)};
+   insert("   const q=await db.prepare('UPDATE member SET epoch=1,lock_hash=?", "   await env.TPW_CRASH_GATE.fetch(new Request('https://tpw-crash.invalid/vote-before'));\n   const q=await db.prepare('UPDATE member SET epoch=1,lock_hash=?");
+   insert("   return out(200,{id,signature:await sign(transitionMessage(t,id))});","   await env.TPW_CRASH_GATE.fetch(new Request('https://tpw-crash.invalid/vote-after'));\n   return out(200,{id,signature:await sign(transitionMessage(t,id))});");
+   insert("   if(q.meta.changes===1)return out(204);\n   const after=await get();","   if(q.meta.changes===1){await env.TPW_CRASH_GATE.fetch(new Request('https://tpw-crash.invalid/advance-after'));return out(204)}\n   const after=await get();");
+   insert("   if(q.meta.changes===1)return out(204);\n   const row=await get();return out(row.epoch===1&&row.cert_hash===ch&&row.serial","   if(q.meta.changes===1){await env.TPW_CRASH_GATE.fetch(new Request('https://tpw-crash.invalid/activate-after'));return out(204)}\n   const row=await get();return out(row.epoch===1&&row.cert_hash===ch&&row.serial");
+   await esbuild.build({...common,stdin:{contents:source,resolveDir:ci,sourcefile:'tur73-instrumented-progress-worker.mjs',loader:'js'},outfile:join(tmp,'crash-worker.mjs')});
+  }
   for(let i=0;i<6;i++){
-   const mf=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:3121+i,cf:false,workers:[{...baseWorker,name:'tpw-member-'+i,modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'membership.mjs')}],bindings:{...pinBindings,TPW_ROOT_ISSUER_PIN:issuerPin,TPW_MEMBER_ROLE:i===5?'registry':'witness',...(i===5?{}:{TPW_MEMBER_ID:i,TPW_MEMBER_PRIVATE:keys[i].privateKey.export({type:'pkcs8',format:'der'}).toString('base64')})},d1Databases:{TPW_MEMBER_DB:'00000000-0000-0000-0000-00000000018'+i}}]}));
-   instances.push(mf);assert.equal((await mf.ready).origin,url(i));const b=await mf.getBindings();assert.equal(b.TPW_DB,undefined);assert.equal(b.TPW_AUTHORITY_DB,undefined);dbs.push(b.TPW_MEMBER_DB);
+   const options={host:'127.0.0.1',port:3121+i,cf:false,workers:[{...baseWorker,name:'tpw-member-'+i,modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'membership.mjs')}],bindings:{...pinBindings,TPW_ROOT_ISSUER_PIN:issuerPin,TPW_MEMBER_ROLE:i===5?'registry':'witness',...(i===5?{}:{TPW_MEMBER_ID:i,TPW_MEMBER_PRIVATE:keys[i].privateKey.export({type:'pkcs8',format:'der'}).toString('base64')})},d1Databases:{TPW_MEMBER_DB:'00000000-0000-0000-0000-00000000018'+i}}]};
+   if(crashMode&&[0,5].includes(i)){
+    const w=options.workers[0];delete w.outboundService;w.modules=[{type:'ESModule',path:join(tmp,'crash-worker.mjs')}];
+    const c=await openCrashProcess({options,persist:join(tmp,'persistent-d1-'+i),id:i});crashProcesses.set(i,c);dbs[i]=c.db;
+   }else{
+    const mf=new Miniflare(convertV4MiniflareOptions(options));instances[i]=mf;assert.equal((await mf.ready).origin,url(i));const b=await mf.getBindings();assert.equal(b.TPW_DB,undefined);assert.equal(b.TPW_AUTHORITY_DB,undefined);dbs[i]=b.TPW_MEMBER_DB;
+   }
    await dbs[i].prepare(i===5?'CREATE TABLE config(singleton INTEGER PRIMARY KEY,epoch INTEGER NOT NULL,certificate TEXT NOT NULL,serial INTEGER NOT NULL,digest TEXT NOT NULL,fence TEXT NOT NULL,cert_hash TEXT NOT NULL,chain TEXT NOT NULL)':'CREATE TABLE member(singleton INTEGER PRIMARY KEY,epoch INTEGER NOT NULL,lock_hash TEXT NOT NULL,serial INTEGER NOT NULL,digest TEXT NOT NULL,fence TEXT NOT NULL,cert_hash TEXT NOT NULL,chain TEXT NOT NULL)').run();
   }
   services.TPW_MEMBERSHIP=async req=>{const u=new URL(req.url);if(req.method!=='GET'||u.origin!=='https://tpw-membership.invalid'||u.pathname!=='/config'||u.search)return new Resp(null,{status:503});const r=await request(5,'/config');return new Resp(JSON.stringify(r.value),{status:r.status,headers:{'Cache-Control':'private, no-store','Content-Type':'application/json'}})};
@@ -39,7 +56,7 @@ export async function openProgress({ci,tmp,common,baseWorker,esbuild,Miniflare,c
     return new Resp(JSON.stringify(v),{headers:{'Cache-Control':'private, no-store','Content-Type':'application/json'}});
    }catch{return new Resp(null,{status:503})}
   };
-  return {bindings,services,counts,pins,evidence,issuerPin,close,vote,row,restore,config,restoreConfig,request,mode:(i,m)=>{modes[i]=m},activate:cert=>request(5,'/activate',cert),get oldRows(){return oldRows},get initialConfig(){return initialConfig},get root(){return root},
+  return {bindings,services,counts,pins,evidence,issuerPin,close,vote,row,restore,config,restoreConfig,request,crashMode,lifecycle,crashCycle:async(i,phase,path,body,duringDead)=>{const c=crashProcesses.get(i);assert.ok(c);const entry=await c.cycle(phase,()=>request(i,path,body),()=>i===5?config():row(i),duringDead);lifecycle.push(entry);return entry},mode:(i,m)=>{modes[i]=m},activate:cert=>request(5,'/activate',cert),get oldRows(){return oldRows},get initialConfig(){return initialConfig},get root(){return root},
    capture:async i=>{const r=await request(i,'/read?nonce='+randomBytes(32).toString('base64url'));if(r.status===200)archive(i,liveMessage(r.value),r.value.signature);return r},
    initialize:async r=>{root={serial:Number(r.serial),digest:r.digest,fence:await canonicalHash([rootStateMessage(r.payload),r.proof])};for(let i=0;i<5;i++)await dbs[i].prepare('INSERT INTO member VALUES(1,0,?,?,?,?,?,?)').bind(ZERO,root.serial,root.digest,root.fence,ZERO,'[]').run();await dbs[5].prepare('INSERT INTO config VALUES(1,0,?,?,?,?,?,?)').bind('null',root.serial,root.digest,root.fence,ZERO,'[]').run();oldRows=await Promise.all(keys.map((_,i)=>row(i)));initialConfig=await config()}
   };
@@ -57,6 +74,7 @@ export async function testProgress({witnesses:w,rootAuthority:p,db,adb,seed,stat
  const fork={...t,proposal:randomBytes(32).toString('hex')};
  const requestStatus=async(i,path,b,status)=>assert.equal((await w.request(i,path,b)).status,status);
  const rootRecord=r=>({state:r.payload,proof:r.proof});
+ if(w.crashMode){const a=await w.crashCycle(0,'vote-before','/vote',t,()=>checked());assert.equal(a.before.epoch,0);assert.deepEqual(a.before,a.atGate);assert.deepEqual(a.atGate,a.afterRestart);console.log('PASS TUR73 pre-commit-kill-no-lock');const b=await w.crashCycle(0,'vote-after','/vote',t,()=>checked());assert.equal(b.before.epoch,0);assert.equal(b.atGate.epoch,1);assert.equal(b.atGate.lock_hash,await canonicalHash(t));assert.deepEqual(b.atGate,b.afterRestart);assert.equal((await w.vote(0,fork)).status,503);console.log('PASS TUR73 post-commit-pre-sign-kill-lock-survives');}
  const vote0=await w.vote(0,t);assert.equal(vote0.status,200);assert.equal((await w.row(0)).lock_hash,await canonicalHash(t));
  // Discard the successful HTTP response as coordinator ACK loss; no network packet-loss claim.
  const lost=await w.vote(1,t);assert.equal(lost.status,200);assert.equal((await w.row(1)).epoch,1);
@@ -70,6 +88,7 @@ export async function testProgress({witnesses:w,rootAuthority:p,db,adb,seed,stat
  const cert={transition:t,votes:[vote0.value,retry.value,race[0].value,v4.value]},ch=await canonicalHash(cert);
  for(const i of [0,2,4])await requestStatus(i,'/install',cert,204);
  await requestStatus(1,'/install',cert,503);await checked(503);pass('partial-install-fail-closed');
+ if(w.crashMode){const a=await w.crashCycle(5,'activate-after','/activate',cert,()=>checked(503));assert.equal(a.before.epoch,0);assert.equal(a.atGate.epoch,1);assert.equal(a.atGate.cert_hash,ch);assert.deepEqual(a.atGate,a.afterRestart);console.log('PASS TUR73 registry-commit-before-response-kill');}
  const ack=await w.activate(cert);assert.equal(ack.status,204);assert.equal((await w.config()).cert_hash,ch);
  assert.equal((await w.activate(cert)).status,204);pass('lost-registry-ack-identical-retry');
  await checked();assert.equal((await w.capture(1)).status,503);pass('activated-certificate-bound-quorum');
@@ -90,6 +109,7 @@ export async function testProgress({witnesses:w,rootAuthority:p,db,adb,seed,stat
  const wrongPred=await p.make({serial:oldRoot.serial,digest:'f'.repeat(64)},nextState);
  await requestStatus(0,'/advance',{certificate:cert,chain:[rootRecord(wrongPred)]},503);pass('wrong-issuer-and-predecessor-denied');
  await requestStatus(1,'/advance',cmd,503);pass('revoked-member-advance-denied');
+ if(w.crashMode){const a=await w.crashCycle(0,'advance-after','/advance',cmd,()=>checked(503));assert.equal(a.before.serial,1);assert.equal(a.atGate.serial,2);assert.deepEqual(a.atGate,a.afterRestart);console.log('PASS TUR73 root-advance-commit-before-response-kill');}
  const advanceRace=await Promise.all([w.request(0,'/advance',cmd),w.request(0,'/advance',cmd)]);
  assert.deepEqual(advanceRace.map(x=>x.status),[204,204]);assert.equal((await w.row(0)).serial,2);pass('concurrent-identical-advance-idempotent');
  await requestStatus(5,'/advance',cmd,204);await checked(503);pass('partial-root-quorum-empty503');
@@ -115,5 +135,5 @@ export async function testProgress({witnesses:w,rootAuthority:p,db,adb,seed,stat
  }finally{await restore(db,revokedSnapshot);await arestore(revokedAuthority);await p.superRestore(revokedRoot);await w.restoreConfig(revokedConfig);await restoreRows(revokedRows)}
  await checked(503);assert.equal((await w.capture(1)).status,503);pass('revoked-post-rotation-restored');
  assert.equal(cases.length,27);
- return {scope:'CI_ONLY_BOUNDED_POST_ROTATION_ROOT_CHAIN',cases,publicPins:w.pins,rootIssuerPin:w.issuerPin,certificate:cert,certificateHash:ch,rootChain:chain3,signatureEvidence:w.evidence,memberCalls:w.counts,rootSerials:[1,2,3],membershipEpoch:1,oldHeadsHash:init.headsHash,newHeadsHash:nextState.headsHash,oldSnapshotHash:old.hash,currentSnapshotHash:s2Snapshot.hash,revokedSnapshotHash:revokedSnapshot.hash,sharedAdminRollback:'BLOCKED_HTTP200',ackLossScope:'COORDINATOR_DISCARDS_SUCCESSFUL_HTTP_RESPONSE_NOT_PHYSICAL_NETWORK_LOSS',recoveryScope:'SAME_PROPOSAL_SAME_CERTIFICATE_NO_CONFLICT_RECOVERY',consensus:'NOT_IMPLEMENTED',visualState:'BASELINE_BEFORE_PROGRESS_TESTS'};
+ return {scope:'CI_ONLY_BOUNDED_POST_ROTATION_ROOT_CHAIN',cases,publicPins:w.pins,rootIssuerPin:w.issuerPin,certificate:cert,certificateHash:ch,rootChain:chain3,signatureEvidence:w.evidence,memberCalls:w.counts,rootSerials:[1,2,3],membershipEpoch:1,oldHeadsHash:init.headsHash,newHeadsHash:nextState.headsHash,oldSnapshotHash:old.hash,currentSnapshotHash:s2Snapshot.hash,revokedSnapshotHash:revokedSnapshot.hash,sharedAdminRollback:'BLOCKED_HTTP200',ackLossScope:'COORDINATOR_DISCARDS_SUCCESSFUL_HTTP_RESPONSE_NOT_PHYSICAL_NETWORK_LOSS',recoveryScope:'SAME_PROPOSAL_SAME_CERTIFICATE_NO_CONFLICT_RECOVERY',consensus:'NOT_IMPLEMENTED',visualState:'BASELINE_BEFORE_PROGRESS_TESTS',...(w.crashMode?{processCrash:{scope:'LINUX_SIGKILL_PROCESS_GROUP_DISPOSABLE_LOCAL_D1',lifecycle:w.lifecycle,physicalPowerLoss:'NOT_RUN',productionCloudflare:'NOT_VERIFIED',networkPacketLoss:'NOT_RUN',commonAdmin:'BLOCKED',cases:4}}:{})};
 }
