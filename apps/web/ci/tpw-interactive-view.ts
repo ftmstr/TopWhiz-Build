@@ -1,11 +1,16 @@
 /** CI presentation preferences only. Never authority, DTO, generation or source selection. */
 export type View={news:string;phone:string;left:string;right:string;diff:boolean};
 const id=/^[a-f0-9]{64}$/;
+const malformedPercent=/%(?![a-fA-F0-9]{2})/;
 export function parseView(raw:string):View{
- if(raw.length>1024||/%(?![a-fA-F0-9]{2})/.test(raw))throw Error("QUERY_LIMIT");
+ if(raw.length>1024||malformedPercent.test(raw))throw Error("QUERY_LIMIT");
  const p=new URLSearchParams(raw),seen=new Set<string>();
  for(const [k,v] of p){if(!["news","phone","left","right","diff"].includes(k)||seen.has(k)||/[\u0000-\u001f\u007f\ufffd]/u.test(v))throw Error("QUERY_FIELD");seen.add(k)}
  const news=(p.get("news")??"").normalize("NFC").trim(),phone=(p.get("phone")??"").normalize("NFC").trim();
+ // Framework URL serialization can obscure the original spelling. Reject
+ // malformed percent-like text after one decode as well; never decode twice.
+ // This deliberately excludes literal malformed percent text from CI search.
+ if(malformedPercent.test(p.get("news")??"")||malformedPercent.test(p.get("phone")??"")||malformedPercent.test(news)||malformedPercent.test(phone))throw Error("QUERY_PERCENT");
  const left=p.get("left")??"",right=p.get("right")??"",diff=p.get("diff");
  if(news.length>80||phone.length>80||(left!==""&&!id.test(left))||(right!==""&&!id.test(right))||Boolean(left)!==Boolean(right)||(left!==""&&left===right)||(diff!==null&&diff!=="1"&&diff!=="0"))throw Error("QUERY_VALUE");
  return {news,phone,left,right,diff:diff==="1"};

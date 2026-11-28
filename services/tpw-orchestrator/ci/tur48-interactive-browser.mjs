@@ -16,7 +16,10 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  const negativeCases=[
   ['generation','?generation=1'],['duplicate','?news=a&news=b'],['category','?category=tech'],
   ['dto','?dto=x'],['invalid-id','?left=x'],['nul','?news=%00'],['malformed-percent','?news=%ZZ'],
-  ['invalid-diff','?diff=2'],['overlength','?news='+('x'.repeat(81))]
+  ['invalid-diff','?diff=2'],['overlength','?news='+('x'.repeat(81))],
+  ['encoded-malformed-news','?news=%25ZZ'],['encoded-malformed-phone','?phone=%25ZZ'],
+  ['incomplete-percent','?news=%'],['encoded-incomplete-percent','?phone=%25'],
+  ['short-percent','?news=%2'],['encoded-short-percent','?phone=%252']
  ];
  const failures=[];
  for(const [name,q] of negativeCases){
@@ -30,6 +33,10 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
   if(!ok)failures.push(name);
  }
  assert.deepEqual(failures,[],'INTERACTIVE_NEGATIVE_QUERY_CASES');
+ for(const [name,q] of [['valid-encoded-unicode','?news=%C4%B0stanbul'],['literal-complete-percent-triplet','?phone=%2520']]){
+  const before=fixture.reads();await checked(q);assert.equal(fixture.reads()-before,1);
+  console.log('PASS TUR50 '+runtime+' '+name+' one verified read');
+ }
  await checked('?left='+('a'.repeat(64))+'&right='+('a'.repeat(64)),400);
  const unknownBefore=fixture.reads();await checked('?left='+('a'.repeat(64))+'&right='+('b'.repeat(64)),400);assert.equal(fixture.reads()-unknownBefore,1);
  const baseline=await fetch(base+'/tpw-ci-signed/tr');assert.match(baseline.headers.get('content-security-policy')||'',/form-action 'none'/);assert.doesNotMatch(await baseline.text(),/data-interactive/);
