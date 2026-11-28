@@ -499,6 +499,33 @@ jobs:
           if-no-files-found: error
           path: ${{ runner.temp }}/tpw76-receiver/receiver-boundary.json
 
+      - name: TUR79 real PG16 delivery lease and local drain boundary
+        env:
+          TOPWHIZ_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TUR65_DISPOSABLE_PG16: '1'
+          TUR65_DATABASE_URL: postgresql://topwhiz_test:synthetic_test_password@127.0.0.1:5432/topwhiz_test
+          TOPWHIZ_CMS_API_BASE: ''
+          TOPWHIZ_CMS_API_HOST: ''
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+          NEXT_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          node services/tpw-orchestrator/ci/tur79-barrier-runtime.mjs "$RUNNER_TEMP/tpw79-barrier"
+          node services/tpw-orchestrator/ci/tur79-offline-verify.mjs "$RUNNER_TEMP/tpw79-barrier/barrier-boundary.json"
+          test ! -e apps/web/app/tpw-ci-barrier
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml ':!apps/web/next-env.d.ts'
+          git diff HEAD -- apps/web/next-env.d.ts
+          git restore --source=HEAD --staged --worktree -- apps/web/next-env.d.ts
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
+      - name: Upload TUR79 barrier boundary evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur79-barrier-boundary
+          if-no-files-found: error
+          path: ${{ runner.temp }}/tpw79-barrier/barrier-boundary.json
+
   windows-unified-demo:
     needs: synthetic-safety
     runs-on: windows-2025
