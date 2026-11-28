@@ -18,6 +18,8 @@ import {applyRevocation,revokeMessage} from '../src/revision-authority.mjs';
 import {createNewsProjectionFixture} from './news-projection-d1.mjs';
 import {projectLocalNews} from '../src/news-projection.mjs';
 import {readTpwNextDto} from '../src/next-read-dto.mjs';
+import {interactiveRoute} from './tur48-interactive-route.mjs';
+import {testInteractive} from './tur48-interactive-browser.mjs';
 const require=createRequire(new URL('../../../apps/web/package.json',import.meta.url));
 const at='2026-11-23T00:00:00Z',hash='a'.repeat(64);
 const makeDoc=async c=>({schemaVersion:'1.0',id:c.id,kind:c.kind,status:'APPROVED',title:{tr:'Sentetik teknik duyuru',en:'Synthetic technical announcement'},summary:{tr:'Bu yalnızca yerel çalıştırma için hazırlanmış sentetik bir kayıttır.',en:'This record exists only for synthetic local acceptance testing.'},body:{tr:'Tamamen kurgusal bir metindir; gerçek bir marka, ürün, olay veya haber iddiası içermez.',en:'This entirely synthetic sample does not make any real product, manufacturer or news claim.'},sources:[{...c.source,checkedAt:at,claimHash:hash},{url:'https://independent.example.net/lab',publisher:'Synthetic laboratory',rights:'LINK_ONLY',type:'INDEPENDENT',checkedAt:at,claimHash:hash}],review:{agent:'TPW2',decision:'APPROVED',factCheck:'VERIFIED',rightsCheck:'CLEARED',translationCheck:'VERIFIED',reviewedAt:at,evidenceHash:hash},media:[],publishedAt:at,sourceDigest:await candidateDigest(c),...(c.kind==='device'?{device:{...c.device,specifications:{screen:{value:'6.3',unit:'inch',sourceHash:hash}}}}:{})});
@@ -76,8 +78,16 @@ async function signedFixture(token){
    try{reads++;dto=await readTpwNextDto(combined,()=>now);counts.verified++}catch{counts.verificationDenied++;send(res,503);return}
    try{
     if(renderFault)throw Error('SYNTHETIC_RENDER_FAILURE');
-    const documents={tr:renderSignedDocument(dto,'tr'),en:renderSignedDocument(dto,'en')};
-    const envelope={schemaVersion:'TPW_SIGNED_RENDER_V1',dto,documents};
+    const rawView=req.headers['x-tpw-ci-view'];let envelope;
+    if(rawView!==undefined){
+     if(typeof rawView!=='string')throw Error('VIEW_HEADER');
+     const v=parseView(rawView);if(viewKey(v)!==rawView)throw Error('VIEW_CANONICAL');
+     const documents={tr:renderInteractiveDocument(dto,'tr',v),en:renderInteractiveDocument(dto,'en',v)};
+     envelope={schemaVersion:'TPW_SIGNED_INTERACTIVE_V1',dto,documents,view:rawView};
+    }else{
+     const documents={tr:renderSignedDocument(dto,'tr'),en:renderSignedDocument(dto,'en')};
+     envelope={schemaVersion:'TPW_SIGNED_RENDER_V1',dto,documents};
+    }
     // Negative contract test mutates only a synthetic response in this disposable host.
     if(envelopeFault)envelope.documents.en=envelope.documents.tr;
     const bytes=Buffer.from(JSON.stringify(envelope));if(bytes.length>2000000)throw Error('RENDER_LIMIT');
@@ -99,24 +109,32 @@ async function signedFixture(token){
   };
  }catch(e){try{if(server?.listening){server.closeAllConnections();await new Promise(r=>server.close(r))}}finally{await platform.dispose()}throw e}
 }
-const root=fileURLToPath(new URL('../../../',import.meta.url)),route=join(root,'apps/web/app/tpw-ci-signed'),leaf=join(route,'[locale]'),out=process.argv[2];
+const root=fileURLToPath(new URL('../../../',import.meta.url)),route=join(root,'apps/web/app/tpw-ci-signed'),leaf=join(route,'[locale]'),interactive=join(root,'apps/web/app/tpw-ci-interactive'),interactiveLeaf=join(interactive,'[locale]'),out=process.argv[2];
 assert.ok(out&&process.platform==='linux');
 // Compile only the frozen TSX component, outside either App Router build.
 // The temporary module resides under apps/web for ordinary pnpm resolution.
 const ts=require('typescript');
 const rendererDir=mkdtempSync(join(root,'apps/web/ci/.tpw-render-'));
-const renderSignedDocument=await (async()=>{
+const {renderSignedDocument,renderInteractiveDocument,parseView,viewKey}=await (async()=>{
  try{
   const input=readFileSync(join(root,'apps/web/ci/tpw-signed-document.tsx'),'utf8');
   const result=ts.transpileModule(input,{fileName:'tpw-signed-document.tsx',reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}});
   assert.equal((result.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'NODE_RENDERER_COMPILE');
   const modulePath=join(rendererDir,'document.mjs');writeFileSync(modulePath,result.outputText,{flag:'wx'});
   const mod=await import(pathToFileURL(modulePath).href);assert.equal(typeof mod.renderSignedDocument,'function');
-  console.log('PASS TUR46 isolated Node React renderer loaded');return mod.renderSignedDocument;
+  const compile=async(name,ext)=>{
+   const input=readFileSync(join(root,'apps/web/ci',name+ext),'utf8');
+   const result=ts.transpileModule(input,{fileName:name+ext,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}});
+   assert.equal((result.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+   const target=join(rendererDir,name+'.mjs');writeFileSync(target,result.outputText,{flag:'wx'});return import(pathToFileURL(target).href)
+  };
+  const view=await compile('tpw-interactive-view','.ts'),interactiveDoc=await compile('tpw-interactive-document','.tsx');
+  assert.equal(typeof interactiveDoc.renderInteractiveDocument,'function');
+  console.log('PASS TUR46 isolated Node React renderer loaded');return {...view,...interactiveDoc,renderSignedDocument:mod.renderSignedDocument};
  }finally{rmSync(rendererDir,{recursive:true,force:true})}
 })();
 const sha=spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).stdout.trim();assert.equal(sha,process.env.TOPWHIZ_EXPECTED_HEAD);
-assert.equal(existsSync(route),false);const token=randomBytes(32).toString('hex');
+assert.equal(existsSync(route),false);assert.equal(existsSync(interactive),false);const token=randomBytes(32).toString('hex');
 const source=readFileSync(join(root,'apps/web/ci/tpw-signed-route.ts'),'utf8');assert.equal(source.split('__TPW_CI_SECRET__').length,2);
 const {chromium}=require('@playwright/test');
 const run=async args=>{const c=spawn('pnpm',args,{cwd:root,stdio:'inherit',env:process.env});await new Promise((resolve,reject)=>{c.once('error',reject);c.once('exit',code=>code===0?resolve():reject(Error('BUILD_EXIT '+code)))})};
@@ -155,7 +173,10 @@ async function launchBoundWorkerd(fixture){
   if(!allowed(req)){counts.denied++;return new Resp(null,{status:403,headers:{'Cache-Control':'no-store'}})}
   counts.forwarded++;
   try{
-   const res=await fetch(fixed,{method:'GET',headers:{Authorization:'Bearer '+token,Accept:'application/json','Cache-Control':'no-store'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+   const rawView=req.headers.get('x-tpw-ci-view');
+   const viewHeaders=rawView===null?{}:{'X-TPW-CI-View':viewKey(parseView(rawView))};
+   if(rawView!==null&&viewHeaders['X-TPW-CI-View']!==rawView)return new Resp(null,{status:503,headers:{'Cache-Control':'no-store'}});
+   const res=await fetch(fixed,{method:'GET',headers:{Authorization:'Bearer '+token,Accept:'application/json','Cache-Control':'no-store',...viewHeaders},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
    if(![200,403,503].includes(res.status))return new Resp(null,{status:503,headers:{'Cache-Control':'no-store'}});
    const rawLength=res.headers.get('content-length');const size=rawLength===null?NaN:Number(rawLength);
    if(!Number.isSafeInteger(size)||size<0||size>2000000){await res.body?.cancel();return new Resp(null,{status:503,headers:{'Cache-Control':'no-store'}})}
@@ -251,6 +272,7 @@ async function testRuntime(runtime,fixture,base,dir){
    });
    assert.equal(result.executed,false);assert.equal(result.blocked,true);assert.ok(result.violations.some(x=>x.startsWith('script-src')));assert.ok(result.violations.includes('connect-src'));
   }finally{await probe.close()}
+  await testInteractive({browser,fixture,base,runtime,dir:join(dir,'interactive'),sha,token});
   const beforeFault=fixture.diagnostics();fixture.renderFault(true);await checked(path,503);fixture.renderFault(false);await checked();
   assert.equal(fixture.diagnostics().renderDenied-beforeFault.renderDenied,1);
   fixture.envelopeFault(true);await checked(path,503);fixture.envelopeFault(false);await checked();
@@ -258,14 +280,15 @@ async function testRuntime(runtime,fixture,base,dir){
   await fixture.corruptNews(true);await checked(path,503,{'if-none-match':'"old"'});await fixture.corruptNews(false);await checked();
   await fixture.corruptDevice(true);await checked(path,503);await fixture.corruptDevice(false);await checked();
   fixture.expire(true);await checked(path,503);fixture.expire(false);await checked();
-  await fixture.advance();assert.match(await checked(),/data-generation="3"/);
-  await fixture.revoke();await checked(path,503,{'if-none-match':'"old"'});await checked(base+'/tpw-ci-signed/en',503);
+  await fixture.advance();assert.match(await checked(),/data-generation="3"/);assert.match(await checked(base+'/tpw-ci-interactive/tr?news=CURRENT'),/data-generation="3"/);
+  await fixture.revoke();await checked(path,503,{'if-none-match':'"old"'});await checked(base+'/tpw-ci-signed/en',503);await checked(base+'/tpw-ci-interactive/tr?news=CURRENT',503);
   assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
   console.log('PASS TUR46 '+runtime+' isolated Node React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
 mkdirSync(route);try{
  mkdirSync(leaf);writeFileSync(join(leaf,'route.ts'),source.replace('__TPW_CI_SECRET__',token),{flag:'wx'});
+ mkdirSync(interactive);mkdirSync(interactiveLeaf);writeFileSync(join(interactiveLeaf,'route.ts'),interactiveRoute(source).replace('__TPW_CI_SECRET__',token),{flag:'wx'});
  for(const runtime of ['next','workerd']){
   if(runtime==='workerd'){
    const gate=spawnSync('node',['scripts/tur011-workerd-config-gate.mjs'],{cwd:root,stdio:'inherit'});assert.equal(gate.status,0);
@@ -289,6 +312,11 @@ mkdirSync(route);try{
    finally{if(timer!==undefined)clearTimeout(timer)}`;
    assert.equal(nextSource.split(from).length,2,'SIGNED_TRANSPORT_SOURCE_MATCH');
    writeFileSync(routeFile,'import {env as tpwCiEnv} from "cloudflare:workers";\n'+nextSource.replace(from,to));
+   const interFile=join(interactiveLeaf,'route.ts'),interSource=readFileSync(interFile,'utf8');
+   const header='Accept:"application/json","Cache-Control":"no-store"',extra=header+',"X-TPW-CI-View":key';
+   const interFrom=from.replace(header,extra),interTo=to.replace(header,extra);
+   assert.equal(interSource.split(interFrom).length,2);
+   writeFileSync(interFile,'import {env as tpwCiEnv} from "cloudflare:workers";\n'+interSource.replace(interFrom,interTo));
   }
   await run(['--filter','@topwhiz/web',runtime==='next'?'build':'build:workerd']);
   const base='http://127.0.0.1:'+(runtime==='next'?3134:3116),fixture=await signedFixture(token);let proc;
@@ -296,5 +324,5 @@ mkdirSync(route);try{
   finally{try{if(proc?.counts)console.log('TUR40 service binding counters '+JSON.stringify(proc.counts));if(proc)await stop(proc,base)}finally{await fixture.close();await assert.rejects(fetch('http://127.0.0.1:3135/read',{signal:AbortSignal.timeout(3000)}))}}
   console.log('PASS TUR37 '+runtime+' runtime and private bridge ports closed');
  }
-}finally{rmSync(route,{recursive:true,force:true})}
-assert.equal(existsSync(route),false);
+}finally{rmSync(route,{recursive:true,force:true});rmSync(interactive,{recursive:true,force:true})}
+assert.equal(existsSync(route),false);assert.equal(existsSync(interactive),false);

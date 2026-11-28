@@ -206,6 +206,7 @@ jobs:
           set -euo pipefail
           node services/tpw-orchestrator/ci/tur37-signed-runtime.mjs "$RUNNER_TEMP/tpw37-signed"
           test ! -e apps/web/app/tpw-ci-signed
+          test ! -e apps/web/app/tpw-ci-interactive
           git diff --exit-code HEAD -- apps/web pnpm-lock.yaml ':!apps/web/next-env.d.ts'
           git diff HEAD -- apps/web/next-env.d.ts
           git restore --source=HEAD --staged --worktree -- apps/web/next-env.d.ts
@@ -221,6 +222,16 @@ jobs:
             ${{ runner.temp }}/tpw37-signed/next/evidence.json
             ${{ runner.temp }}/tpw37-signed/workerd/*.png
             ${{ runner.temp }}/tpw37-signed/workerd/evidence.json
+      - name: Upload TUR48 signed interactive evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur48-signed-interactive
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tpw37-signed/next/interactive/*.png
+            ${{ runner.temp }}/tpw37-signed/next/interactive/evidence.json
+            ${{ runner.temp }}/tpw37-signed/workerd/interactive/*.png
+            ${{ runner.temp }}/tpw37-signed/workerd/interactive/evidence.json
 
   windows-unified-demo:
     needs: synthetic-safety

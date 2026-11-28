@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+export async function testInteractive({browser,fixture,base,runtime,dir,sha,token}){
+ mkdirSync(dir,{recursive:true});const evidence=[],path=base+'/tpw-ci-interactive/tr';
+ const checked=async (query,status=200)=>{
+  const r=await fetch(path+query,{cache:'no-store',headers:{Authorization:'Bearer client-controlled','X-TPW-CI-View':'left=client-controlled'}});
+  assert.equal(r.status,status);assert.match(r.headers.get('cache-control')||'',/no-store/);assert.match(r.headers.get('x-robots-tag')||'',/noindex/);
+  const csp=r.headers.get('content-security-policy')||'';for(const directive of ["script-src 'none'","connect-src 'none'","form-action 'self'"])assert.ok(csp.includes(directive));
+  const html=await r.text();if(status!==200)assert.equal(html,'');else assert.ok(!html.includes(token)&&!html.includes('proof_json'));return html
+ };
+ const initial=await checked('');assert.match(initial,/data-interactive="server-get"/);
+ const before=fixture.reads();
+ for(const q of ['?generation=1','?news=a&news=b','?category=tech','?dto=x','?left=x','?news=%00','?news=%ZZ','?diff=2','?news='+('x'.repeat(81))])await checked(q,400);
+ assert.equal(fixture.reads(),before);
+ await checked('?left='+('a'.repeat(64))+'&right='+('a'.repeat(64)),400);
+ const unknownBefore=fixture.reads();await checked('?left='+('a'.repeat(64))+'&right='+('b'.repeat(64)),400);assert.equal(fixture.reads()-unknownBefore,1);
+ const baseline=await fetch(base+'/tpw-ci-signed/tr');assert.match(baseline.headers.get('content-security-policy')||'',/form-action 'none'/);assert.doesNotMatch(await baseline.text(),/data-interactive/);
+ for(const [layout,width,height] of [['desktop',1920,1080],['mobile',390,844]])for(const lang of ['tr','en']){
+  const page=await browser.newPage({viewport:{width,height},isMobile:layout==='mobile',hasTouch:layout==='mobile'}),external=[],errors=[];
+  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>{errors.push('dialog');void d.dismiss()});
+  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin!==base||!['/tpw-ci-interactive/tr','/tpw-ci-interactive/en','/tpw-ci-interactive/css'].includes(u.pathname)){external.push(u.href);return r.abort()}return r.continue()});
+  try{
+   const url=base+'/tpw-ci-interactive/'+lang;
+   const go=await page.goto(url);assert.equal(go.status(),200);assert.equal(await page.locator('html').getAttribute('lang'),lang);
+   const left=await page.locator('#pick-left').inputValue(),right=await page.locator('#pick-right').inputValue();assert.match(left,/^[a-f0-9]{64}$/);assert.match(right,/^[a-f0-9]{64}$/);assert.notEqual(left,right);
+   assert.equal(await page.locator('#news article').count(),2);assert.equal(await page.locator('#phones article').count(),2);assert.equal(await page.locator('#compare tbody tr').count(),7);assert.equal(await page.locator('#compare td[data-unknown=true]').count(),12);
+   assert.equal(await page.locator('[data-category-filtering=false]').count(),1);assert.equal(await page.locator('[data-dp-state=DISABLED]').count(),1);assert.equal(await page.locator('script,img,iframe,object,embed,[style]').count(),0);
+   const submit=async()=>{const count=fixture.reads();const [res]=await Promise.all([page.waitForNavigation({waitUntil:'load'}),page.locator('form button').click()]);assert.equal(res.status(),200);assert.equal(fixture.reads()-count,1)};
+   await page.locator('#q-news').fill('CURRENT');await page.locator('#q-phone').fill('TR');await page.locator('#pick-left').selectOption(right);await page.locator('#pick-right').selectOption(left);await page.locator('input[name=diff]').check();await submit();
+   assert.equal(await page.locator('#news article').count(),2);assert.equal(await page.locator('#phones article').count(),1);assert.equal(await page.locator('#compare tbody tr').count(),1);assert.equal(await page.locator('#compare tr[data-known-difference=true]').count(),1);assert.equal(await page.locator('#pick-left').inputValue(),right);assert.equal(await page.locator('#pick-right').inputValue(),left);
+   await page.locator('#q-news').fill('no-such-news');await page.locator('#q-phone').fill('no-such-phone');await submit();assert.equal(await page.locator('#news article').count(),0);assert.equal(await page.locator('#phones article').count(),0);
+   await page.locator('#q-news').fill('<img src=x onerror=alert(1)>');await submit();assert.equal(await page.locator('#q-news').inputValue(),'<img src=x onerror=alert(1)>');assert.equal(await page.locator('img,script').count(),0);
+   await page.locator('#q-news').fill('CURRENT');await page.locator('#q-phone').fill('TR');await submit();
+   const langLink=page.locator('a[hreflang="'+(lang==='tr'?'en':'tr')+'"]');const link=await langLink.getAttribute('href');assert.equal(new URL(link,base).searchParams.get('left'),right);assert.equal(new URL(link,base).searchParams.get('phone'),'TR');
+   const bg=new Set();
+   for(const theme of ['dark','light']){
+    if(theme==='light')await page.locator('#theme').check();
+    bg.add(await page.locator('.tpw37').evaluate(el=>getComputedStyle(el).backgroundColor));
+    const sizes=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert.ok(sizes.scroll<=sizes.viewport+1);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+    await page.evaluate(()=>scrollTo(0,0));const file=layout+'-'+lang+'-'+theme+'.png';await page.screenshot({path:join(dir,file),fullPage:true,animations:'disabled'});const bytes=readFileSync(join(dir,file));evidence.push({file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),lang,theme,width,height,layout:sizes,externalRequests:0,pageErrors:0});
+   }assert.equal(bg.size,2);
+  }finally{await page.close()}
+ }
+ // Chromium enforcement on the separate form-enabled document.
+ const probe=await browser.newPage();try{
+  await probe.goto(path);const violations=await probe.evaluate(async()=>{
+   const v=[];document.addEventListener('securitypolicyviolation',e=>v.push(e.effectiveDirective));
+   const script=document.createElement('script');script.textContent='window.tpwInteractiveExecuted=true';document.body.append(script);
+   let blocked=false;try{await fetch('http://127.0.0.1:3135/read')}catch{blocked=true}
+   const form=document.createElement('form');form.action='https://example.invalid/blocked';document.body.append(form);form.submit();
+   await new Promise(r=>setTimeout(r,250));return {v,blocked,executed:Reflect.get(window,'tpwInteractiveExecuted')===true}
+  });assert.equal(violations.executed,false);assert.equal(violations.blocked,true);assert.ok(violations.v.some(x=>x.startsWith('script-src')));assert.ok(violations.v.includes('connect-src'));assert.ok(violations.v.includes('form-action'));
+ }finally{await probe.close()}
+ fixture.renderFault(true);await checked('?news=CURRENT',503);fixture.renderFault(false);await checked('?news=CURRENT');
+ fixture.envelopeFault(true);await checked('?news=CURRENT',503);fixture.envelopeFault(false);await checked('?news=CURRENT');
+ fixture.expire(true);await checked('?phone=TR',503);fixture.expire(false);await checked('?phone=TR');
+ assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+ console.log('PASS TUR48 '+runtime+' interactive signed GET, bounded query, search, variant pair, known difference, XSS, native form CSP, fault recovery, 8 PNG');
+}
