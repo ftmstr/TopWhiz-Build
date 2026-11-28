@@ -1,8 +1,8 @@
 /** Static server-rendered React document for the isolated signed CI route only.
  * No client component, no hydration script, no HTML injection, no fallback fixture.
  */
-// CI-only render adapter: resolve the public React renderer at request time.
-// No compiler configuration override, no client bundle, no fallback.
+// TUR46: Node-only renderer, never imported into the App Router module graph.
+import {renderToStaticMarkup} from "react-dom/server";
 const fields=["screen","chip","ram","storage","battery","weight","network"] as const;
 type Locale="tr"|"en";
 type Text={title:string;summary:string;body:string};
@@ -29,9 +29,7 @@ function SignedDocument({d,lang}:{d:Dto;lang:Locale}){
  <section id="dp"><h2>Dragon Point</h2><div className="dp"><strong aria-hidden="true">DP —</strong><div className="dp-copy"><p data-dp-state="DISABLED">{t.lock}</p><div className="method">{[[8,x.categories],[37,x.metrics],[1000,x.maximum]].map(([n,label])=><div key={label}><b>{n}</b><span>{label}</span></div>)}</div><p>{x.note}</p></div></div></section>
  </main><footer className="wrap">{t.foot}</footer></div></body></html>;
 }
-export async function renderSignedDocument(d:Dto,lang:Locale):Promise<string>{
- const renderer=await import("react-dom/server");
- if(typeof renderer.renderToStaticMarkup!=="function")throw Error("SSR_RENDERER_UNAVAILABLE");
- const html=renderer.renderToStaticMarkup(<SignedDocument d={d} lang={lang}/>);
+export function renderSignedDocument(d:Dto,lang:Locale):string{
+ const html=renderToStaticMarkup(<SignedDocument d={d} lang={lang}/>);
  return /^<!doctype html>/i.test(html)?html:"<!doctype html>"+html;
 }

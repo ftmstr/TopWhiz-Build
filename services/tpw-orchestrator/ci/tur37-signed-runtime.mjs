@@ -1,7 +1,7 @@
 /** Both signed models in one real local D1, one loopback HTTP response. */
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {readFileSync,mkdirSync,writeFileSync,rmSync,existsSync,readdirSync} from 'node:fs';
+import {readFileSync,mkdirSync,writeFileSync,rmSync,existsSync,readdirSync,mkdtempSync} from 'node:fs';
 import http from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
@@ -64,7 +64,7 @@ async function signedFixture(token){
 
   const n1=await fixture.signed(1,null,'a',301),r1=await projectLocalNews(n1);
   const n2=await fixture.signed(2,r1.operationId,'b',302),r2=await projectLocalNews(n2);
-  let reads=0;const counts={requests:0,hostDenied:0,methodOrPathDenied:0,authDenied:0,verified:0,verificationDenied:0};
+  let reads=0,renderFault=false,envelopeFault=false;const counts={requests:0,hostDenied:0,methodOrPathDenied:0,authDenied:0,verified:0,verificationDenied:0,renderDenied:0};
   const send=(res,status,bytes=Buffer.alloc(0))=>{res.writeHead(status,{'Cache-Control':'private, no-store, max-age=0','Content-Type':'application/json; charset=utf-8','Content-Length':bytes.length,'X-Content-Type-Options':'nosniff'});res.end(bytes)};
   server=http.createServer(async(req,res)=>{
    counts.requests++;
@@ -72,14 +72,24 @@ async function signedFixture(token){
    if(req.headers.host!=='127.0.0.1:3135'){counts.hostDenied++;send(res,403);return}
    if(req.method!=='GET'||req.url!=='/read'){counts.methodOrPathDenied++;send(res,403);return}
    if(got.length!==want.length||!timingSafeEqual(got,want)){counts.authDenied++;send(res,403);return}
-   try{reads++;const dto=await readTpwNextDto(combined,()=>now);counts.verified++;send(res,200,Buffer.from(JSON.stringify(dto)))}catch{counts.verificationDenied++;send(res,503)}
+   let dto;
+   try{reads++;dto=await readTpwNextDto(combined,()=>now);counts.verified++}catch{counts.verificationDenied++;send(res,503);return}
+   try{
+    if(renderFault)throw Error('SYNTHETIC_RENDER_FAILURE');
+    const documents={tr:renderSignedDocument(dto,'tr'),en:renderSignedDocument(dto,'en')};
+    const envelope={schemaVersion:'TPW_SIGNED_RENDER_V1',dto,documents};
+    // Negative contract test mutates only a synthetic response in this disposable host.
+    if(envelopeFault)envelope.documents.en=envelope.documents.tr;
+    const bytes=Buffer.from(JSON.stringify(envelope));if(bytes.length>2000000)throw Error('RENDER_LIMIT');
+    send(res,200,bytes)
+   }catch{counts.renderDenied++;send(res,503)}
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(3135,'127.0.0.1',resolve)});
   const row=await db.prepare('SELECT path,document_json FROM tpw_news_projection_rows WHERE operation_id=? ORDER BY path LIMIT 1').bind(r2.operationId).first();
   const rev=current.result.revisionHash,saved=await db.prepare('SELECT article_json FROM tpw_device_evidence WHERE revision_hash=?').bind(rev).first();
   const originalNow=now;
   return {
-   reads:()=>reads,diagnostics:()=>({...counts}),
+   reads:()=>reads,diagnostics:()=>({...counts}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
    corruptNews:async bad=>db.prepare('UPDATE tpw_news_projection_rows SET document_json=? WHERE operation_id=? AND path=?').bind(bad?'{}':row.document_json,r2.operationId,row.path).run(),
    corruptDevice:async bad=>db.prepare('UPDATE tpw_device_evidence SET article_json=? WHERE revision_hash=?').bind(bad?'{}':saved.article_json,rev).run(),
    expire:bad=>{now=bad?expiry:originalNow},
@@ -91,6 +101,20 @@ async function signedFixture(token){
 }
 const root=fileURLToPath(new URL('../../../',import.meta.url)),route=join(root,'apps/web/app/tpw-ci-signed'),leaf=join(route,'[locale]'),out=process.argv[2];
 assert.ok(out&&process.platform==='linux');
+// Compile only the frozen TSX component, outside either App Router build.
+// The temporary module resides under apps/web for ordinary pnpm resolution.
+const ts=require('typescript');
+const rendererDir=mkdtempSync(join(root,'apps/web/ci/.tpw-render-'));
+const renderSignedDocument=await (async()=>{
+ try{
+  const input=readFileSync(join(root,'apps/web/ci/tpw-signed-document.tsx'),'utf8');
+  const result=ts.transpileModule(input,{fileName:'tpw-signed-document.tsx',reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}});
+  assert.equal((result.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'NODE_RENDERER_COMPILE');
+  const modulePath=join(rendererDir,'document.mjs');writeFileSync(modulePath,result.outputText,{flag:'wx'});
+  const mod=await import(pathToFileURL(modulePath).href);assert.equal(typeof mod.renderSignedDocument,'function');
+  console.log('PASS TUR46 isolated Node React renderer loaded');return mod.renderSignedDocument;
+ }finally{rmSync(rendererDir,{recursive:true,force:true})}
+})();
 const sha=spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).stdout.trim();assert.equal(sha,process.env.TOPWHIZ_EXPECTED_HEAD);
 assert.equal(existsSync(route),false);const token=randomBytes(32).toString('hex');
 const source=readFileSync(join(root,'apps/web/ci/tpw-signed-route.ts'),'utf8');assert.equal(source.split('__TPW_CI_SECRET__').length,2);
@@ -158,7 +182,7 @@ async function launchBoundWorkerd(fixture){
   console.log('PASS TUR40 actual workerd bundle and named binding five negative requests, no bridge reads');
   // Positive binding preflight distinguishes a functioning host binding from a route-side failure.
   const positive=await bindings.TPW_CI_READ.fetch(new Request(fixed,{headers:{Authorization:'Bearer '+token,Accept:'application/json','Cache-Control':'no-store'},redirect:'error',signal:AbortSignal.timeout(5000)}));
-  assert.equal(positive.status,200,'BINDING_AUTHENTICATED_PREFLIGHT');assert.match(positive.headers.get('cache-control')||'',/no-store/);assert.equal((await positive.json()).generation,2);
+  assert.equal(positive.status,200,'BINDING_AUTHENTICATED_PREFLIGHT');assert.match(positive.headers.get('cache-control')||'',/no-store/);const positiveEnvelope=await positive.json();assert.equal(positiveEnvelope.schemaVersion,'TPW_SIGNED_RENDER_V1');assert.equal(positiveEnvelope.dto.generation,2);assert.match(positiveEnvelope.documents.tr,/data-renderer="react-static-ssr"/);
   assert.equal(counts.forwarded,1);assert.equal(counts.denied,10);assert.equal(counts.globalDenied,0);assert.equal(fixture.reads(),beforeBinding+1);
   console.log('PASS TUR42 authenticated Miniflare binding preflight, exactly one verified D1 read');
   return {mf,counts,forwardedBeforeRuntime:counts.forwarded}
@@ -173,7 +197,7 @@ async function testRuntime(runtime,fixture,base,dir){
  const authless=await fetch('http://127.0.0.1:3135/read');assert.equal(authless.status,403);assert.equal((await authless.arrayBuffer()).byteLength,0);
  const direct=await fetch('http://127.0.0.1:3135/read',{headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
  assert.equal(direct.status,200,'DIRECT_AUTHENTICATED_BRIDGE_NOT_READY '+runtime);assert.match(direct.headers.get('cache-control')||'',/no-store/);
- assert.equal((await direct.json()).generation,2);
+ const directEnvelope=await direct.json();assert.equal(directEnvelope.schemaVersion,'TPW_SIGNED_RENDER_V1');assert.equal(directEnvelope.dto.generation,2);assert.match(directEnvelope.documents.en,/data-generation="2"/);
  const beforeReady=fixture.diagnostics();console.log('PASS TUR38 direct authenticated bridge preflight '+runtime);
  let ready;
  for(let i=0;i<100;i++){try{ready=await fetch(path,{signal:AbortSignal.timeout(2000)});if(ready.status===200)break}catch{}await sleep(500)}
@@ -227,13 +251,17 @@ async function testRuntime(runtime,fixture,base,dir){
    });
    assert.equal(result.executed,false);assert.equal(result.blocked,true);assert.ok(result.violations.some(x=>x.startsWith('script-src')));assert.ok(result.violations.includes('connect-src'));
   }finally{await probe.close()}
+  const beforeFault=fixture.diagnostics();fixture.renderFault(true);await checked(path,503);fixture.renderFault(false);await checked();
+  assert.equal(fixture.diagnostics().renderDenied-beforeFault.renderDenied,1);
+  fixture.envelopeFault(true);await checked(path,503);fixture.envelopeFault(false);await checked();
+  console.log('PASS TUR46 '+runtime+' isolated renderer failure and wrong-language envelope fail closed');
   await fixture.corruptNews(true);await checked(path,503,{'if-none-match':'"old"'});await fixture.corruptNews(false);await checked();
   await fixture.corruptDevice(true);await checked(path,503);await fixture.corruptDevice(false);await checked();
   fixture.expire(true);await checked(path,503);fixture.expire(false);await checked();
   await fixture.advance();assert.match(await checked(),/data-generation="3"/);
   await fixture.revoke();await checked(path,503,{'if-none-match':'"old"'});await checked(base+'/tpw-ci-signed/en',503);
-  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
-  console.log('PASS TUR44 '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
+  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+  console.log('PASS TUR46 '+runtime+' isolated Node React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
 mkdirSync(route);try{
