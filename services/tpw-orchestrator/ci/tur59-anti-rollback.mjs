@@ -9,6 +9,7 @@ import {b64url} from '../src/revision-proofs.mjs';
 import {generationMessage} from '../src/news-projection.mjs';
 import {checkpointMessage,contentState} from './tur59-checkpoint-read.mjs';
 import {interactiveRoute} from './tur48-interactive-route.mjs';
+import {testRevisionAuthority} from './tur63-revision-acceptance.mjs';
 const tables=['tpw_stage','tpw_hourly_run','tpw_device_variants','tpw_device_revisions','tpw_revision_heads','tpw_revision_approvals','tpw_source_rights','tpw_revision_revocations','tpw_revision_operations','tpw_revision_authority','tpw_revision_authority_events','tpw_news_projection_ops','tpw_news_projection_rows','tpw_news_projection_head','tpw_device_evidence'];
 async function snapshot(db){
  const names=await db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tpw_%' ORDER BY name").all();
@@ -23,7 +24,7 @@ async function restore(db,s){
 }
 const keyPin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-export async function runAntiRollback({root,source,token,require,dir,sha,signedFixture}){
+export async function runAntiRollback({root,source,token,require,dir,sha,signedFixture,revisionOnly=false}){
  const tmp=mkdtempSync(join(root,'apps/web/ci/.tpw-anti-rollback-'));
  let auth,content,seed,browser,phase='RESOLVE',mode='normal',last,barrier;
  const counts={authorityCalls:0,globalDenied:0,hostDtoCalls:0,hostHtmlCalls:0},cases=[],proofs=new Map(),visuals=[];
@@ -37,15 +38,16 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
   const keys=await Promise.all([0,1,2].map(()=>crypto.subtle.generateKey('Ed25519',true,['sign','verify'])));
   const pins=await Promise.all(keys.map(k=>crypto.subtle.exportKey('raw',k.publicKey).then(b64url)));
   const newsKeys={ci:generateKeyPairSync('ed25519'),authority:generateKeyPairSync('ed25519'),editor:generateKeyPairSync('ec',{namedCurve:'prime256v1'})};
-  const checkpointKeys=generateKeyPairSync('ed25519'),wrongKeys=generateKeyPairSync('ed25519');
+  const checkpointKeys=generateKeyPairSync('ed25519'),wrongKeys=generateKeyPairSync('ed25519'),transitionKeys=revisionOnly?generateKeyPairSync('ed25519'):null;
+  if(transitionKeys)assert.equal(new Set([...pins,keyPin(newsKeys.ci),keyPin(newsKeys.authority),keyPin(checkpointKeys),keyPin(transitionKeys)]).size,7);
   const vars={TPW_MODE:'LOCAL_DRY_RUN',TPW_RELEASE_GATE:'CLOSED',TPW_GITHUB_WRITES:'DISABLED',TPW_EDITOR_PUBLIC_KEY:pins[0],TPW_LICENSE_PUBLIC_KEY:pins[1],TPW_REVOCATION_PUBLIC_KEY:pins[2],TPW_SYNC_CI_PUBLIC_KEY:keyPin(newsKeys.ci),TPW_SYNC_AUTHORITY_PUBLIC_KEY:keyPin(newsKeys.authority),TPW_SYNC_REPO_ID:111,TPW_SYNC_WORKFLOW_ID:222,TPW_EDITOR_PUBLIC_KEY_SPKI_B64:newsKeys.editor.publicKey.export({type:'spki',format:'der'}).toString('base64'),TPW_CHECKPOINT_PUBLIC_KEY:keyPin(checkpointKeys)};
   assert.equal(new Set([...pins,vars.TPW_SYNC_CI_PUBLIC_KEY,vars.TPW_SYNC_AUTHORITY_PUBLIC_KEY,vars.TPW_CHECKPOINT_PUBLIC_KEY]).size,6);
   const ci=join(root,'services/tpw-orchestrator/ci');
   const common={bundle:true,platform:'browser',format:'esm',target:'es2022',jsx:'automatic',conditions:['workerd','worker','browser'],define:{'process.env.NODE_ENV':'"production"'},external:['cloudflare:workers'],metafile:true,logLevel:'silent'};
   phase='AUTHORITY_BUNDLE';
-  await esbuild.build({...common,entryPoints:[join(ci,'tur59-checkpoint-worker.mjs')],outfile:join(tmp,'authority.mjs')});
+  await esbuild.build({...common,entryPoints:[join(ci,revisionOnly?'tur63-revision-worker.mjs':'tur59-checkpoint-worker.mjs')],outfile:join(tmp,'authority.mjs')});
   phase='AUTHORITY_BOOT';
-  auth=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:3119,cf:false,workers:[{...baseWorker,name:'tpw-checkpoint-ci-only',modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'authority.mjs')}],bindings:{TPW_CHECKPOINT_PRIVATE_PKCS8:checkpointKeys.privateKey.export({type:'pkcs8',format:'der'}).toString('base64')},d1Databases:{TPW_AUTHORITY_DB:'00000000-0000-0000-0000-000000000168'}}]}));
+  auth=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:3119,cf:false,workers:[{...baseWorker,name:'tpw-checkpoint-ci-only',modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'authority.mjs')}],bindings:{TPW_CHECKPOINT_PRIVATE_PKCS8:checkpointKeys.privateKey.export({type:'pkcs8',format:'der'}).toString('base64'),...(revisionOnly?{TPW_TRANSITION_PUBLIC_KEY:keyPin(transitionKeys)}:{})},d1Databases:{TPW_AUTHORITY_DB:'00000000-0000-0000-0000-000000000168'}}]}));
   assert.equal((await auth.ready).origin,'http://127.0.0.1:3119');
   const authBindings=await auth.getBindings(),adb=authBindings.TPW_AUTHORITY_DB;
   assert.equal(typeof adb.prepare,'function');assert.equal(authBindings.TPW_DB,undefined);
@@ -115,6 +117,16 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
    }finally{await page.close()}
   }
   assert.equal(visuals.length,16);const chromium=browser.version();await browser.close();browser=undefined;
+  if(revisionOnly){
+   phase='TUR63_REVISION_AUTHORITY';
+   const boundary=await testRevisionAuthority({db,adb,seed,state,init,old,snapshot,restore,advance,checked,transitionKeys,wrongKeys});
+   assert.equal(seed.reads(),0);assert.equal(seed.diagnostics().requests,0);assert.equal(counts.globalDenied,0);
+   phase='CLEANUP';await seed.close();seed=undefined;await content.dispose();content=undefined;await auth.dispose();auth=undefined;
+   for(const url of [base+'/tpw-ci-signed/tr','http://127.0.0.1:3119/checkpoint','http://127.0.0.1:3135/read'])await assert.rejects(fetch(url,{signal:AbortSignal.timeout(3000)}));
+   writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime:'native-revision-checkpoint',chromium,visualState:'BASELINE_BEFORE_REVISION_TESTS',evidence:visuals},null,2)+'\n');
+   writeFileSync(join(dir,'revision-authority-boundary.json'),JSON.stringify({head:sha,...boundary,counts,portsClosed:true,productionIAM:'NOT_VERIFIED',physicalCloudflareBackupRestore:'NOT_VERIFIED',productionClock:'NOT_VERIFIED',receiverLastByte:'NOT_VERIFIED',hydration:'NOT_RUN',release:'HARD_NO_GO'},null,2)+'\n');
+   console.log('PASS TUR63 signed revision CAS acceptance; co-rollback remains BLOCKED');return;
+  }
   phase='CHALLENGE_NEGATIVES';
   for(const m of ['replay','wrong-signer','unavailable']){mode=m;try{await checked(503);pass('checkpoint-'+m)}finally{mode='normal'}await checked()}
   const sig2=proofs.get(2);

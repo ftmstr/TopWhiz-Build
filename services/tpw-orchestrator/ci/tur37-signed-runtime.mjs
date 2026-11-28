@@ -103,7 +103,8 @@ async function signedFixture(token,options={}){
   const rev=current.result.revisionHash,saved=await db.prepare('SELECT article_json FROM tpw_device_evidence WHERE revision_hash=?').bind(rev).first();
   const originalNow=now;
   return {
-   clock:originalNow,expiry,rev,operation:r2.operationId,newsPath:row.path,reads:()=>reads,diagnostics:()=>({...counts}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
+   clock:originalNow,expiry,rev,operation:r2.operationId,newsPath:row.path,reads:()=>reads,diagnostics:()=>({...counts}),
+   prepareDeviceRevision:(id,screen,previous)=>append(id,'TR',screen,previous,{prepareOnly:true}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
    readNative:async()=>{reads++;try{const dto=await readTpwNextDto(combined,()=>now);counts.verified++;return {schemaVersion:'TPW_NATIVE_DTO_V1',dto,fault:renderFault?'render':envelopeFault?'envelope':'none'}}catch{counts.verificationDenied++;throw Error('NATIVE_DTO_DENIED')}},
    corruptNews:async bad=>db.prepare('UPDATE tpw_news_projection_rows SET document_json=? WHERE operation_id=? AND path=?').bind(bad?'{}':row.document_json,r2.operationId,row.path).run(),
    corruptDevice:async bad=>db.prepare('UPDATE tpw_device_evidence SET article_json=? WHERE revision_hash=?').bind(bad?'{}':saved.article_json,rev).run(),
@@ -294,8 +295,8 @@ async function testRuntime(runtime,fixture,base,dir){
   console.log('PASS renderer '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
-if(process.env.TOPWHIZ_ANTI_ROLLBACK_ONLY==='1'){
- await runAntiRollback({root,source,token,require,dir:out,sha,signedFixture});
+if(process.env.TOPWHIZ_ANTI_ROLLBACK_ONLY==='1'||process.env.TOPWHIZ_REVISION_ONLY==='1'){
+ await runAntiRollback({root,source,token,require,dir:out,sha,signedFixture,revisionOnly:process.env.TOPWHIZ_REVISION_ONLY==='1'});
 }else if(process.env.TOPWHIZ_NATIVE_D1_ONLY==='1'){
  const proc=await launchNativeD1({root,source,token,require,dir:out,sha,signedFixture});
  try{await testRuntime('native-d1',proc.fixture,proc.base,join(out,'native-d1'));assert.equal(proc.counts.globalDenied,0);assert.equal(proc.fixture.diagnostics().requests,0);await proc.finish();console.log('PASS TUR56 native D1 and Worker crypto request-time acceptance; no DTO host calls');}
