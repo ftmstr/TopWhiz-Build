@@ -50,7 +50,7 @@ export async function openWitnesses({ci,tmp,common,baseWorker,esbuild,Miniflare,
     }catch{return new Resp(null,{status:503})}
    };
   }
-  return {bindings,services,counts,get,restore,send,capture,mode:(i,m)=>{modes[i]=m},close,initialize:async row=>{assert.deepEqual(await Promise.all(keys.map((_,i)=>send(i,row))),[204,204,204,204])}};
+  return {bindings,services,counts,get,restore,send,capture,publicPins:keys.map(pin),mode:(i,m)=>{modes[i]=m},close,initialize:async row=>{assert.deepEqual(await Promise.all(keys.map((_,i)=>send(i,row))),[204,204,204,204])}};
  }catch(e){await close();throw e}
 }
 export async function testWitnesses({witnesses:w,rootAuthority:p,db,adb,seed,state,init,old,snapshot,restore,advance,checked}){
@@ -102,5 +102,5 @@ export async function testWitnesses({witnesses:w,rootAuthority:p,db,adb,seed,sta
  }finally{await restore(db,revokedSnapshot);await arestore(revokedAuthority);await p.superRestore(revokedRoot);await restoreRows(revokedWitness)}
  await checked(503);pass('revoked-all-state-restore');
  assert.equal(cases.length,23);
- return {scope:'CI_ONLY_3_OF_4_FIXED_MEMBERSHIP',cases,witnessCounts:w.counts,threshold:3,members:4,assumedByzantine:1,minimumIntersection:2,oldSnapshotHash:old.hash,currentSnapshotHash:current.hash,revokedSnapshotHash:revokedSnapshot.hash,rootSerials:[1,2,3],twoOfThreeFork:'BLOCKED_CONFLICTING_SIGNED_CERTIFICATES',forkEvidence:{serial:x0.serial,nonce,xVotes:[x0,x1,x3],yVotes:[y1,y2]},sharedAdminRollback:'BLOCKED_THRESHOLD_ROLLBACK_HTTP200',rootOwnerTripleRollbackWithCurrentWitnesses:'EMPTY503',rootSuperuserTripleRollbackWithCurrentWitnesses:'EMPTY503',witnessStorage:'FOUR_DISPOSABLE_WORKERD_D1_STORES_SHARED_CI_ADMIN',witnessMembershipRevocation:'NOT_IMPLEMENTED',consensusProtocol:'NOT_IMPLEMENTED',visualState:'BASELINE_BEFORE_WITNESS_TESTS'};
+ return {scope:'CI_ONLY_3_OF_4_FIXED_MEMBERSHIP',cases,witnessCounts:w.counts,threshold:3,members:4,assumedByzantine:1,minimumIntersection:2,oldSnapshotHash:old.hash,currentSnapshotHash:current.hash,revokedSnapshotHash:revokedSnapshot.hash,rootSerials:[1,2,3],twoOfThreeFork:'BLOCKED_CONFLICTING_SIGNED_CERTIFICATES',forkEvidence:{serial:x0.serial,nonce,xVotes:[x0,x1,x3],yVotes:[y1,y2],publicPins:w.publicPins,canonicalMessages:[x0,x1,x3,y1,y2].map(v=>witnessMessage(v.id,v.nonce,v.serial,v.digest,v.fence))},sharedAdminRollback:'BLOCKED_THRESHOLD_ROLLBACK_HTTP200',rootOwnerTripleRollbackWithCurrentWitnesses:'EMPTY503',rootSuperuserTripleRollbackWithCurrentWitnesses:'EMPTY503',witnessStorage:'FOUR_DISPOSABLE_WORKERD_D1_STORES_SHARED_CI_ADMIN',witnessMembershipRevocation:'NOT_IMPLEMENTED',consensusProtocol:'NOT_IMPLEMENTED',visualState:'BASELINE_BEFORE_WITNESS_TESTS'};
 }
