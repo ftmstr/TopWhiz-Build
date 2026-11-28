@@ -11,9 +11,25 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
   const html=await r.text();if(status!==200)assert.equal(html,'');else assert.ok(!html.includes(token)&&!html.includes('proof_json'));return html
  };
  const initial=await checked('');assert.match(initial,/data-interactive="server-get"/);
- const before=fixture.reads();
- for(const q of ['?generation=1','?news=a&news=b','?category=tech','?dto=x','?left=x','?news=%00','?news=%ZZ','?diff=2','?news='+('x'.repeat(81))])await checked(q,400);
- assert.equal(fixture.reads(),before);
+ // TUR49: the prior anonymous negative loop received HTTP 200 instead of 400.
+ // Record each synthetic case independently, without logging query values or credentials.
+ const negativeCases=[
+  ['generation','?generation=1'],['duplicate','?news=a&news=b'],['category','?category=tech'],
+  ['dto','?dto=x'],['invalid-id','?left=x'],['nul','?news=%00'],['malformed-percent','?news=%ZZ'],
+  ['invalid-diff','?diff=2'],['overlength','?news='+('x'.repeat(81))]
+ ];
+ const failures=[];
+ for(const [name,q] of negativeCases){
+  const before=fixture.reads();
+  const res=await fetch(path+q,{cache:'no-store',headers:{Authorization:'Bearer client-controlled','X-TPW-CI-View':'left=client-controlled'}});
+  const body=await res.text(),reads=fixture.reads()-before;
+  const csp=res.headers.get('content-security-policy')||'';
+  const secure=/no-store/.test(res.headers.get('cache-control')||'')&&/noindex/.test(res.headers.get('x-robots-tag')||'')&&["script-src 'none'","connect-src 'none'","form-action 'self'"].every(d=>csp.includes(d));
+  const ok=res.status===400&&body.length===0&&reads===0&&secure;
+  console.log('TUR49 query case '+runtime+' '+name+' status='+res.status+' bodyBytes='+Buffer.byteLength(body)+' reads='+reads+' securityHeaders='+secure);
+  if(!ok)failures.push(name);
+ }
+ assert.deepEqual(failures,[],'INTERACTIVE_NEGATIVE_QUERY_CASES');
  await checked('?left='+('a'.repeat(64))+'&right='+('a'.repeat(64)),400);
  const unknownBefore=fixture.reads();await checked('?left='+('a'.repeat(64))+'&right='+('b'.repeat(64)),400);assert.equal(fixture.reads()-unknownBefore,1);
  const baseline=await fetch(base+'/tpw-ci-signed/tr');assert.match(baseline.headers.get('content-security-policy')||'',/form-action 'none'/);assert.doesNotMatch(await baseline.text(),/data-interactive/);
