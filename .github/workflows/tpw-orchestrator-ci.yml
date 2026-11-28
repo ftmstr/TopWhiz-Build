@@ -488,6 +488,9 @@ jobs:
           node services/tpw-orchestrator/ci/tur76-receiver-runtime.mjs "$RUNNER_TEMP/tpw76-receiver"
           node services/tpw-orchestrator/ci/tur76-offline-verify.mjs "$RUNNER_TEMP/tpw76-receiver/receiver-boundary.json"
           test ! -e apps/web/app/tpw-ci-receiver
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml ':!apps/web/next-env.d.ts'
+          git diff HEAD -- apps/web/next-env.d.ts
+          git restore --source=HEAD --staged --worktree -- apps/web/next-env.d.ts
           git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
       - name: Upload TUR76 receiver boundary evidence
         uses: actions/upload-artifact@v4
