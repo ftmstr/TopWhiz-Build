@@ -49,5 +49,5 @@ export async function GET(request:Request,{params}:{params:Promise<{locale:strin
  if(!/^[a-f0-9]{64}$/.test(secret))return response(503);
  if(locale==="css")return response(200,professionalCss,"text/css; charset=utf-8");
  if(locale!=="tr"&&locale!=="en")return response(404);
- try{return response(200,renderSignedDocument(await read(),locale))}catch(error){const code=error instanceof Error?error.message:"";report(["CI_ONLY","BRIDGE","LIMIT","DTO","STORY","TEXT","PHONE"].includes(code)?code:"DECODE_OR_RENDER");return response(503)}
+ try{return response(200,await renderSignedDocument(await read(),locale))}catch(error){const code=error instanceof Error?error.message:"";report(["CI_ONLY","BRIDGE","LIMIT","DTO","STORY","TEXT","PHONE"].includes(code)?code:"DECODE_OR_RENDER");return response(503)}
 }
