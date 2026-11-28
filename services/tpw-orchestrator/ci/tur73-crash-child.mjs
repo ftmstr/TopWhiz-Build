@@ -8,14 +8,14 @@ process.on('message',async m=>{
  try{
   let result;
   if(m.op==='boot'){
-   const options=m.options;options.d1Persist=m.persist;const worker=options.workers[0];
+   const options=m.options;const worker=options.workers[0];
    worker.outboundService=async()=>new Resp(null,{status:403});
    worker.serviceBindings={TPW_CRASH_GATE:async req=>{
     const u=new URL(req.url);assert.equal(u.origin,'https://tpw-crash.invalid');
     if(armed===u.pathname.slice(1)){const phase=armed;armed=null;process.send({event:'gate',phase});await new Promise(()=>{});}
     return new Resp(null,{status:204});
    }};
-   mf=new Miniflare(convertV4MiniflareOptions(options));const ready=await mf.ready;
+   mf=new Miniflare({...convertV4MiniflareOptions(options),resourcePersistencePath:m.persist});const ready=await mf.ready;
    const b=await mf.getBindings();assert.equal(b.TPW_DB,undefined);assert.equal(b.TPW_AUTHORITY_DB,undefined);
    db=b.TPW_MEMBER_DB;result={origin:ready.origin,pid:process.pid};
   }else if(m.op==='arm'){assert.equal(armed,null);armed=m.phase;result=true}
