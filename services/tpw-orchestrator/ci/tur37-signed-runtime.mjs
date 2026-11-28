@@ -22,6 +22,7 @@ import {interactiveRoute} from './tur48-interactive-route.mjs';
 import {testInteractive} from './tur48-interactive-browser.mjs';
 import {launchNativeProbe} from './tur52-native-workerd.mjs';
 import {launchNativeD1} from './tur56-native-d1.mjs';
+import {runAntiRollback} from './tur59-anti-rollback.mjs';
 const require=createRequire(new URL('../../../apps/web/package.json',import.meta.url));
 const at='2026-11-23T00:00:00Z',hash='a'.repeat(64);
 const makeDoc=async c=>({schemaVersion:'1.0',id:c.id,kind:c.kind,status:'APPROVED',title:{tr:'Sentetik teknik duyuru',en:'Synthetic technical announcement'},summary:{tr:'Bu yalnızca yerel çalıştırma için hazırlanmış sentetik bir kayıttır.',en:'This record exists only for synthetic local acceptance testing.'},body:{tr:'Tamamen kurgusal bir metindir; gerçek bir marka, ürün, olay veya haber iddiası içermez.',en:'This entirely synthetic sample does not make any real product, manufacturer or news claim.'},sources:[{...c.source,checkedAt:at,claimHash:hash},{url:'https://independent.example.net/lab',publisher:'Synthetic laboratory',rights:'LINK_ONLY',type:'INDEPENDENT',checkedAt:at,claimHash:hash}],review:{agent:'TPW2',decision:'APPROVED',factCheck:'VERIFIED',rightsCheck:'CLEARED',translationCheck:'VERIFIED',reviewedAt:at,evidenceHash:hash},media:[],publishedAt:at,sourceDigest:await candidateDigest(c),...(c.kind==='device'?{device:{...c.device,specifications:{screen:{value:'6.3',unit:'inch',sourceHash:hash}}}}:{})});
@@ -68,6 +69,7 @@ async function signedFixture(token,options={}){
 
   const n1=await fixture.signed(1,null,'a',301),r1=await projectLocalNews(n1);
   const n2=await fixture.signed(2,r1.operationId,'b',302),r2=await projectLocalNews(n2);
+  if(options.onGeneration){await options.onGeneration(n1);await options.onGeneration(n2)}
   let reads=0,renderFault=false,envelopeFault=false;const counts={requests:0,hostDenied:0,methodOrPathDenied:0,authDenied:0,verified:0,verificationDenied:0,renderDenied:0};
   const send=(res,status,bytes=Buffer.alloc(0))=>{res.writeHead(status,{'Cache-Control':'private, no-store, max-age=0','Content-Type':'application/json; charset=utf-8','Content-Length':bytes.length,'X-Content-Type-Options':'nosniff'});res.end(bytes)};
   server=http.createServer(async(req,res)=>{
@@ -106,7 +108,7 @@ async function signedFixture(token,options={}){
    corruptNews:async bad=>db.prepare('UPDATE tpw_news_projection_rows SET document_json=? WHERE operation_id=? AND path=?').bind(bad?'{}':row.document_json,r2.operationId,row.path).run(),
    corruptDevice:async bad=>db.prepare('UPDATE tpw_device_evidence SET article_json=? WHERE revision_hash=?').bind(bad?'{}':saved.article_json,rev).run(),
    expire:bad=>{now=bad?expiry:originalNow},
-   advance:async()=>projectLocalNews(await fixture.signed(3,r2.operationId,'c',303)),
+   advance:async()=>{const n=await fixture.signed(3,r2.operationId,'c',303),result=await projectLocalNews(n);if(options.onGeneration)await options.onGeneration(n);return result},
    revoke:async()=>{const t=await candidateDigest(grantMessage(current.article.sources[0],expiry));await applyRevocation({env,token:t,epoch:0,signature:await sign(keys[2],revokeMessage(t,0)),nowFn:()=>now})},
    close:async()=>{try{if(server.listening){server.closeAllConnections();await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()))}}finally{await platform.dispose()}}
   };
@@ -292,7 +294,9 @@ async function testRuntime(runtime,fixture,base,dir){
   console.log('PASS renderer '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
-if(process.env.TOPWHIZ_NATIVE_D1_ONLY==='1'){
+if(process.env.TOPWHIZ_ANTI_ROLLBACK_ONLY==='1'){
+ await runAntiRollback({root,source,token,require,dir:out,sha,signedFixture});
+}else if(process.env.TOPWHIZ_NATIVE_D1_ONLY==='1'){
  const proc=await launchNativeD1({root,source,token,require,dir:out,sha,signedFixture});
  try{await testRuntime('native-d1',proc.fixture,proc.base,join(out,'native-d1'));assert.equal(proc.counts.globalDenied,0);assert.equal(proc.fixture.diagnostics().requests,0);await proc.finish();console.log('PASS TUR56 native D1 and Worker crypto request-time acceptance; no DTO host calls');}
  finally{await proc.close()}
