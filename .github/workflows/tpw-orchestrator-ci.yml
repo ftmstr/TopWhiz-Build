@@ -367,6 +367,31 @@ jobs:
             ${{ runner.temp }}/tpw65-root/*.png
             ${{ runner.temp }}/tpw65-root/*.json
 
+      - name: TUR67 four witness quorum and shared administrator rollback boundary
+        env:
+          TOPWHIZ_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOPWHIZ_WITNESS_ONLY: '1'
+          TUR65_DISPOSABLE_PG16: '1'
+          TUR65_DATABASE_URL: postgresql://topwhiz_test:synthetic_test_password@127.0.0.1:5432/topwhiz_test
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+          NEXT_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          node services/tpw-orchestrator/ci/tur37-signed-runtime.mjs "$RUNNER_TEMP/tpw67-witness"
+          test ! -e apps/web/app/tpw-ci-signed
+          test ! -e apps/web/app/tpw-ci-interactive
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
+      - name: Upload TUR67 witness authority evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur67-witness-authority
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tpw67-witness/*.png
+            ${{ runner.temp }}/tpw67-witness/*.json
+
   windows-unified-demo:
     needs: synthetic-safety
     runs-on: windows-2025

@@ -1,6 +1,7 @@
 /** CI-only root fence, independently pinned root state and nonce signatures. */
 import {canonicalHash} from '../src/canonical.mjs';
 import {decode,verify,b64url} from '../src/revision-proofs.mjs';
+import {readWitnessQuorum} from './tur67-witness-read.mjs';
 const HASH=/^[a-f0-9]{64}$/;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 export const rootStateMessage=s=>['TPW_CI_PG_ROOT_STATE_V1',s.serial,s.generation,s.operation,s.epoch,s.headsHash,s.previous];
@@ -26,7 +27,9 @@ export async function readRootFence(env,c){
    await verify(a,rootStateMessage(v.state),v.proof);
    await verify(b,rootChallengeMessage(nonce,v.state,v.proof),v.signature);
    if(['serial','generation','operation','epoch','headsHash'].some(k=>v.state[k]!==c[k]))throw Error('ROOT_STATE_MISMATCH');
-   return canonicalHash([rootStateMessage(v.state),v.proof]);
+   const fence=await canonicalHash([rootStateMessage(v.state),v.proof]);
+   if(env.TPW_CI_WITNESS_REQUIRED==='1')await readWitnessQuorum(env,v.state,fence,pins);
+   return fence;
   })()]);
  }finally{clearTimeout(timer)}
 }
