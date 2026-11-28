@@ -20,6 +20,7 @@ import {projectLocalNews} from '../src/news-projection.mjs';
 import {readTpwNextDto} from '../src/next-read-dto.mjs';
 import {interactiveRoute} from './tur48-interactive-route.mjs';
 import {testInteractive} from './tur48-interactive-browser.mjs';
+import {launchNativeProbe} from './tur52-native-workerd.mjs';
 const require=createRequire(new URL('../../../apps/web/package.json',import.meta.url));
 const at='2026-11-23T00:00:00Z',hash='a'.repeat(64);
 const makeDoc=async c=>({schemaVersion:'1.0',id:c.id,kind:c.kind,status:'APPROVED',title:{tr:'Sentetik teknik duyuru',en:'Synthetic technical announcement'},summary:{tr:'Bu yalnızca yerel çalıştırma için hazırlanmış sentetik bir kayıttır.',en:'This record exists only for synthetic local acceptance testing.'},body:{tr:'Tamamen kurgusal bir metindir; gerçek bir marka, ürün, olay veya haber iddiası içermez.',en:'This entirely synthetic sample does not make any real product, manufacturer or news claim.'},sources:[{...c.source,checkedAt:at,claimHash:hash},{url:'https://independent.example.net/lab',publisher:'Synthetic laboratory',rights:'LINK_ONLY',type:'INDEPENDENT',checkedAt:at,claimHash:hash}],review:{agent:'TPW2',decision:'APPROVED',factCheck:'VERIFIED',rightsCheck:'CLEARED',translationCheck:'VERIFIED',reviewedAt:at,evidenceHash:hash},media:[],publishedAt:at,sourceDigest:await candidateDigest(c),...(c.kind==='device'?{device:{...c.device,specifications:{screen:{value:'6.3',unit:'inch',sourceHash:hash}}}}:{})});
@@ -100,6 +101,7 @@ async function signedFixture(token){
   const originalNow=now;
   return {
    reads:()=>reads,diagnostics:()=>({...counts}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
+   readNative:async()=>{reads++;try{const dto=await readTpwNextDto(combined,()=>now);counts.verified++;return {schemaVersion:'TPW_NATIVE_DTO_V1',dto,fault:renderFault?'render':envelopeFault?'envelope':'none'}}catch{counts.verificationDenied++;throw Error('NATIVE_DTO_DENIED')}},
    corruptNews:async bad=>db.prepare('UPDATE tpw_news_projection_rows SET document_json=? WHERE operation_id=? AND path=?').bind(bad?'{}':row.document_json,r2.operationId,row.path).run(),
    corruptDevice:async bad=>db.prepare('UPDATE tpw_device_evidence SET article_json=? WHERE revision_hash=?').bind(bad?'{}':saved.article_json,rev).run(),
    expire:bad=>{now=bad?expiry:originalNow},
@@ -274,18 +276,23 @@ async function testRuntime(runtime,fixture,base,dir){
   }finally{await probe.close()}
   await testInteractive({browser,fixture,base,runtime,dir:join(dir,'interactive'),sha,token});
   const beforeFault=fixture.diagnostics();fixture.renderFault(true);await checked(path,503);fixture.renderFault(false);await checked();
-  assert.equal(fixture.diagnostics().renderDenied-beforeFault.renderDenied,1);
+  if(runtime!=='native-workerd')assert.equal(fixture.diagnostics().renderDenied-beforeFault.renderDenied,1);
   fixture.envelopeFault(true);await checked(path,503);fixture.envelopeFault(false);await checked();
-  console.log('PASS TUR46 '+runtime+' isolated renderer failure and wrong-language envelope fail closed');
+  console.log('PASS renderer '+runtime+' renderer failure and wrong-language envelope fail closed');
   await fixture.corruptNews(true);await checked(path,503,{'if-none-match':'"old"'});await fixture.corruptNews(false);await checked();
   await fixture.corruptDevice(true);await checked(path,503);await fixture.corruptDevice(false);await checked();
   fixture.expire(true);await checked(path,503);fixture.expire(false);await checked();
   await fixture.advance();assert.match(await checked(),/data-generation="3"/);assert.match(await checked(base+'/tpw-ci-interactive/tr?news=CURRENT'),/data-generation="3"/);
   await fixture.revoke();await checked(path,503,{'if-none-match':'"old"'});await checked(base+'/tpw-ci-signed/en',503);await checked(base+'/tpw-ci-interactive/tr?news=CURRENT',503);
-  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
-  console.log('PASS TUR46 '+runtime+' isolated Node React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
+  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:runtime==='native-workerd'?'NATIVE_WORKERD_REACT_EDGE':'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:runtime==='native-workerd'?'REQUEST_TIME_VERIFIED_DTO_ONLY_HOST':'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='native-workerd'?'DTO_ONLY_NAMED_MINIFLARE_BINDING':runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+  console.log('PASS renderer '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
+if(process.env.TOPWHIZ_NATIVE_PROBE_ONLY==='1'){
+ const fixture=await signedFixture(token);let proc;
+ try{proc=await launchNativeProbe({root,source,fixture,token,require,dir:out,sha});await testRuntime('native-workerd',fixture,proc.base,join(out,'native-workerd'));assert.ok(proc.counts.forwarded>0);assert.equal(proc.counts.globalDenied,0);console.log('PASS TUR52 native workerd React edge static SSR, DTO-only binding '+JSON.stringify(proc.counts));}
+ finally{try{if(proc)await proc.close()}finally{await fixture.close();await assert.rejects(fetch('http://127.0.0.1:3135/read',{signal:AbortSignal.timeout(3000)}))}}
+}else{
 mkdirSync(route);try{
  mkdirSync(leaf);writeFileSync(join(leaf,'route.ts'),source.replace('__TPW_CI_SECRET__',token),{flag:'wx'});
  mkdirSync(interactive);mkdirSync(interactiveLeaf);writeFileSync(join(interactiveLeaf,'route.ts'),interactiveRoute(source).replace('__TPW_CI_SECRET__',token),{flag:'wx'});
@@ -325,4 +332,5 @@ mkdirSync(route);try{
   console.log('PASS TUR37 '+runtime+' runtime and private bridge ports closed');
  }
 }finally{rmSync(route,{recursive:true,force:true});rmSync(interactive,{recursive:true,force:true})}
+}
 assert.equal(existsSync(route),false);assert.equal(existsSync(interactive),false);
