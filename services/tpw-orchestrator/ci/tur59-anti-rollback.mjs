@@ -10,6 +10,7 @@ import {generationMessage} from '../src/news-projection.mjs';
 import {checkpointMessage,contentState} from './tur59-checkpoint-read.mjs';
 import {interactiveRoute} from './tur48-interactive-route.mjs';
 import {testRevisionAuthority} from './tur63-revision-acceptance.mjs';
+import {openRootAuthority,testRootAuthority} from './tur65-root-pg.mjs';
 const tables=['tpw_stage','tpw_hourly_run','tpw_device_variants','tpw_device_revisions','tpw_revision_heads','tpw_revision_approvals','tpw_source_rights','tpw_revision_revocations','tpw_revision_operations','tpw_revision_authority','tpw_revision_authority_events','tpw_news_projection_ops','tpw_news_projection_rows','tpw_news_projection_head','tpw_device_evidence'];
 async function snapshot(db){
  const names=await db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tpw_%' ORDER BY name").all();
@@ -24,9 +25,9 @@ async function restore(db,s){
 }
 const keyPin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-export async function runAntiRollback({root,source,token,require,dir,sha,signedFixture,revisionOnly=false}){
+export async function runAntiRollback({root,source,token,require,dir,sha,signedFixture,revisionOnly=false,rootOnly=false}){
  const tmp=mkdtempSync(join(root,'apps/web/ci/.tpw-anti-rollback-'));
- let auth,content,seed,browser,phase='RESOLVE',mode='normal',last,barrier;
+ let auth,content,seed,browser,rootAuthority,phase='RESOLVE',mode='normal',last,barrier;
  const counts={authorityCalls:0,globalDenied:0,hostDtoCalls:0,hostHtmlCalls:0},cases=[],proofs=new Map(),visuals=[];
  try{
   const wrRequire=createRequire(require.resolve('wrangler'));
@@ -82,10 +83,11 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
   const bundle=await esbuild.build({...common,entryPoints:[join(tmp,'entry.ts')],outfile:join(tmp,'content.mjs'),plugins:[{name:'explicit-react-edge',setup(build){build.onResolve({filter:/^react-dom\/server$/},()=>({path:edge}))}}]});
   const inputs=Object.keys(bundle.metafile.inputs);
   assert.ok(inputs.some(x=>/react-dom-server[^/]*edge/.test(x)));assert.ok(!inputs.some(x=>/react-dom-server[^/]*node|local-text\/server\.mjs/.test(x)));assert.ok(inputs.some(x=>x.endsWith('/tur59-checkpoint-read.mjs')));
+  if(rootOnly){phase='ROOT_PG16_BOOT';rootAuthority=await openRootAuthority({root,Resp,existingPins:[...pins,vars.TPW_SYNC_CI_PUBLIC_KEY,vars.TPW_SYNC_AUTHORITY_PUBLIC_KEY,vars.TPW_CHECKPOINT_PUBLIC_KEY]});Object.assign(vars,rootAuthority.bindings)}
   phase='CONTENT_BOOT';
   // Fixture's fixed clock: independent of checkpoint state; never a production clock.
   const {slotWindow}=await import('../src/hourly.mjs'),clock=slotWindow('TPW2','2026112307').start+2;
-  content=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:3120,cf:false,workers:[{...baseWorker,name:'tpw-rollback-content-ci-only',modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'content.mjs')}],bindings:{...vars,TPW_CI_CLOCK:clock},d1Databases:{TPW_DB:'00000000-0000-0000-0000-000000000169'},serviceBindings:{TPW_CHECKPOINT:forward}}]}));
+  content=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:3120,cf:false,workers:[{...baseWorker,name:'tpw-rollback-content-ci-only',modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'content.mjs')}],bindings:{...vars,TPW_CI_CLOCK:clock},d1Databases:{TPW_DB:'00000000-0000-0000-0000-000000000169'},serviceBindings:{TPW_CHECKPOINT:forward,...(rootOnly?{TPW_ROOT:rootAuthority.forward}:{})}}]}));
   const base=(await content.ready).origin;assert.equal(base,'http://127.0.0.1:3120');
   const bindings=await content.getBindings(),db=bindings.TPW_DB;
   assert.equal(bindings.TPW_AUTHORITY_DB,undefined);assert.equal(bindings.TPW_CHECKPOINT_PRIVATE_PKCS8,undefined);
@@ -102,6 +104,7 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
    const text=await res.text();if(status!==200)assert.equal(text,'');else assert.match(text,/data-renderer="react-static-ssr"/);return text;
   };
   const pass=n=>{cases.push(n);console.log('PASS TUR59 '+n)};
+  if(rootOnly)await rootAuthority.initialize(init);
   phase='BASELINE';
   assert.match(await checked(),/data-generation="2"/);
   const old=await snapshot(db);
@@ -117,6 +120,16 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
    }finally{await page.close()}
   }
   assert.equal(visuals.length,16);const chromium=browser.version();await browser.close();browser=undefined;
+  if(rootOnly){
+   phase='TUR65_ROOT_AUTHORITY';
+   const boundary=await testRootAuthority({rootAuthority,db,adb,seed,state,init,old,snapshot,restore,advance,checked});
+   assert.equal(seed.reads(),0);assert.equal(seed.diagnostics().requests,0);assert.equal(counts.globalDenied,0);
+   phase='CLEANUP';await rootAuthority.close();rootAuthority=undefined;await seed.close();seed=undefined;await content.dispose();content=undefined;await auth.dispose();auth=undefined;
+   for(const url of [base+'/tpw-ci-signed/tr','http://127.0.0.1:3119/checkpoint','http://127.0.0.1:3135/read'])await assert.rejects(fetch(url,{signal:AbortSignal.timeout(3000)}));
+   writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime:'native-pg16-root',chromium,visualState:'BASELINE_BEFORE_ROOT_TESTS',evidence:visuals},null,2)+'\n');
+   writeFileSync(join(dir,'root-authority-boundary.json'),JSON.stringify({head:sha,...boundary,counts,portsClosed:true,productionIAM:'NOT_VERIFIED',physicalCloudflareBackupRestore:'NOT_VERIFIED',productionClock:'NOT_VERIFIED',receiverLastByte:'NOT_VERIFIED',hydration:'NOT_RUN',release:'HARD_NO_GO'},null,2)+'\n');
+   console.log('PASS TUR65 restricted PG16 root acceptance; root owner and superuser co-rollback remain BLOCKED');return;
+  }
   if(revisionOnly){
    phase='TUR63_REVISION_AUTHORITY';
    const boundary=await testRevisionAuthority({db,adb,seed,state,init,old,snapshot,restore,advance,checked,transitionKeys,wrongKeys});
@@ -163,5 +176,5 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
   writeFileSync(join(dir,'anti-rollback-boundary.json'),JSON.stringify({head:sha,scope:'CI_ONLY_SEPARATE_WORKER_AND_D1_LOGICAL_ROLLBACK_DOMAIN',authority:'NONCE_BOUND_ED25519_CHECKPOINT',generationProof:'REQUEST_TIME_ED25519',contentTables:tables.length,oldSnapshotHash:old.hash,currentSnapshotHash:current.hash,revokedSnapshotHash:revokedSnapshot.hash,negativeCases:cases,counts,physicalCloudflareBackupRestore:'NOT_VERIFIED',independentProductionIAM:'NOT_VERIFIED',authorityRollback:'NOT_VERIFIED',receiverLastByte:'NOT_VERIFIED',productionClock:'NOT_VERIFIED',hydration:'NOT_RUN',release:'HARD_NO_GO',portsClosed:true},null,2)+'\n');
   console.log('PASS TUR59 independent local checkpoint rollback-domain acceptance '+JSON.stringify({cases:cases.length,counts,contentTables:tables.length}));
  }catch(error){console.error('TUR59_ANTI_ROLLBACK_FAIL_STAGE '+phase);throw error}
- finally{if(barrier){barrier.arrived();barrier=undefined}try{await browser?.close()}finally{try{await seed?.close()}finally{try{await content?.dispose()}finally{try{await auth?.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}}}}}
+ finally{if(barrier){barrier.arrived();barrier=undefined}try{await browser?.close()}finally{try{await seed?.close()}finally{try{await content?.dispose()}finally{try{await auth?.dispose()}finally{try{await rootAuthority?.close()}finally{rmSync(tmp,{recursive:true,force:true})}}}}}}
 }

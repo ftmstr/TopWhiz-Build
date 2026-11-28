@@ -3,6 +3,7 @@ import {canonicalHash} from '../src/canonical.mjs';
 import {decode,verify,b64url} from '../src/revision-proofs.mjs';
 import {generationMessage} from '../src/news-projection.mjs';
 import {readTpwNextDto} from '../src/next-read-dto.mjs';
+import {readRootFence} from './tur65-root-read.mjs';
 const HASH=/^[a-f0-9]{64}$/;
 const safe=n=>Number.isSafeInteger(n)&&n>=0;
 export const checkpointMessage=(nonce,c)=>['TPW_CI_CHECKPOINT_CHALLENGE_V1',nonce,c.serial,c.generation,c.operation,c.epoch,c.headsHash,c.generationSignature];
@@ -36,8 +37,11 @@ async function match(env,c){
 }
 export async function readGuardedDto(env,nowFn){
  const a=await checkpoint(env),before=await match(env,a);
+ const rootBefore=env.TPW_CI_ROOT_REQUIRED==='1'?await readRootFence(env,a):null;
  const dto=await readTpwNextDto(env,nowFn);
  const b=await checkpoint(env),after=await match(env,b);
+ const rootAfter=env.TPW_CI_ROOT_REQUIRED==='1'?await readRootFence(env,b):null;
+ if(rootBefore!==rootAfter)throw Error('ROOT_CHANGED');
  if(JSON.stringify(a)!==JSON.stringify(b)||JSON.stringify(before)!==JSON.stringify(after)||dto.generation!==a.generation)throw Error('CHECKPOINT_CHANGED');
  return dto;
 }
