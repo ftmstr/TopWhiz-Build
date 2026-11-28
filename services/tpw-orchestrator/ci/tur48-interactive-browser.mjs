@@ -23,9 +23,9 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  ];
  const failures=[];
  for(const [name,q] of negativeCases){
-  const before=fixture.reads();
+  const before=(await fixture.reads());
   const res=await fetch(path+q,{cache:'no-store',headers:{Authorization:'Bearer client-controlled','X-TPW-CI-View':'left=client-controlled'}});
-  const body=await res.text(),reads=fixture.reads()-before;
+  const body=await res.text(),reads=(await fixture.reads())-before;
   const csp=res.headers.get('content-security-policy')||'';
   const secure=/no-store/.test(res.headers.get('cache-control')||'')&&/noindex/.test(res.headers.get('x-robots-tag')||'')&&["script-src 'none'","connect-src 'none'","form-action 'self'"].every(d=>csp.includes(d));
   const ok=res.status===400&&body.length===0&&reads===0&&secure;
@@ -34,11 +34,11 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  }
  assert.deepEqual(failures,[],'INTERACTIVE_NEGATIVE_QUERY_CASES');
  for(const [name,q] of [['valid-encoded-unicode','?news=%C4%B0stanbul'],['literal-complete-percent-triplet','?phone=%2520']]){
-  const before=fixture.reads();await checked(q);assert.equal(fixture.reads()-before,1);
+  const before=(await fixture.reads());await checked(q);assert.equal((await fixture.reads())-before,1);
   console.log('PASS TUR50 '+runtime+' '+name+' one verified read');
  }
  await checked('?left='+('a'.repeat(64))+'&right='+('a'.repeat(64)),400);
- const unknownBefore=fixture.reads();await checked('?left='+('a'.repeat(64))+'&right='+('b'.repeat(64)),400);assert.equal(fixture.reads()-unknownBefore,1);
+ const unknownBefore=(await fixture.reads());await checked('?left='+('a'.repeat(64))+'&right='+('b'.repeat(64)),400);assert.equal((await fixture.reads())-unknownBefore,1);
  const baseline=await fetch(base+'/tpw-ci-signed/tr');assert.match(baseline.headers.get('content-security-policy')||'',/form-action 'none'/);assert.doesNotMatch(await baseline.text(),/data-interactive/);
  for(const [layout,width,height] of [['desktop',1920,1080],['mobile',390,844]])for(const lang of ['tr','en']){
   const page=await browser.newPage({viewport:{width,height},isMobile:layout==='mobile',hasTouch:layout==='mobile'}),external=[],errors=[];
@@ -50,7 +50,7 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
    const left=await page.locator('#pick-left').inputValue(),right=await page.locator('#pick-right').inputValue();assert.match(left,/^[a-f0-9]{64}$/);assert.match(right,/^[a-f0-9]{64}$/);assert.notEqual(left,right);
    assert.equal(await page.locator('#news article').count(),2);assert.equal(await page.locator('#phones article').count(),2);assert.equal(await page.locator('#compare tbody tr').count(),7);assert.equal(await page.locator('#compare td[data-unknown=true]').count(),12);
    assert.equal(await page.locator('[data-category-filtering=false]').count(),1);assert.equal(await page.locator('[data-dp-state=DISABLED]').count(),1);assert.equal(await page.locator('script,img,iframe,object,embed,[style]').count(),0);
-   const submit=async()=>{const count=fixture.reads();const [res]=await Promise.all([page.waitForNavigation({waitUntil:'load'}),page.locator('form button').click()]);assert.equal(res.status(),200);assert.equal(fixture.reads()-count,1)};
+   const submit=async()=>{const count=(await fixture.reads());const [res]=await Promise.all([page.waitForNavigation({waitUntil:'load'}),page.locator('form button').click()]);assert.equal(res.status(),200);assert.equal((await fixture.reads())-count,1)};
    await page.locator('#q-news').fill('CURRENT');await page.locator('#q-phone').fill('TR');await page.locator('#pick-left').selectOption(right);await page.locator('#pick-right').selectOption(left);await page.locator('input[name=diff]').check();await submit();
    assert.equal(await page.locator('#news article').count(),2);assert.equal(await page.locator('#phones article').count(),1);assert.equal(await page.locator('#compare tbody tr').count(),1);assert.equal(await page.locator('#compare tr[data-known-difference=true]').count(),1);assert.equal(await page.locator('#pick-left').inputValue(),right);assert.equal(await page.locator('#pick-right').inputValue(),left);
    await page.locator('#q-news').fill('no-such-news');await page.locator('#q-phone').fill('no-such-phone');await submit();assert.equal(await page.locator('#news article').count(),0);assert.equal(await page.locator('#phones article').count(),0);
@@ -76,9 +76,9 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
    await new Promise(r=>setTimeout(r,250));return {v,blocked,executed:Reflect.get(window,'tpwInteractiveExecuted')===true}
   });assert.equal(violations.executed,false);assert.equal(violations.blocked,true);assert.ok(violations.v.some(x=>x.startsWith('script-src')));assert.ok(violations.v.includes('connect-src'));assert.ok(violations.v.includes('form-action'));
  }finally{await probe.close()}
- fixture.renderFault(true);await checked('?news=CURRENT',503);fixture.renderFault(false);await checked('?news=CURRENT');
- fixture.envelopeFault(true);await checked('?news=CURRENT',503);fixture.envelopeFault(false);await checked('?news=CURRENT');
- fixture.expire(true);await checked('?phone=TR',503);fixture.expire(false);await checked('?phone=TR');
+ await fixture.renderFault(true);await checked('?news=CURRENT',503);await fixture.renderFault(false);await checked('?news=CURRENT');
+ await fixture.envelopeFault(true);await checked('?news=CURRENT',503);await fixture.envelopeFault(false);await checked('?news=CURRENT');
+ await fixture.expire(true);await checked('?phone=TR',503);await fixture.expire(false);await checked('?phone=TR');
  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
  console.log('PASS TUR48 '+runtime+' interactive signed GET, bounded query, search, variant pair, known difference, XSS, native form CSP, fault recovery, 8 PNG');
 }

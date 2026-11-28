@@ -6,8 +6,8 @@ import {editorialApprovalBytes} from '../src/editorial-proof.mjs';
 import {syncManifestMessage} from '../src/sync-manifest.mjs';
 import {verifySyntheticGitHubEvidence} from '../src/sync-github-evidence.mjs';
 import {generationMessage,projectLocalNews,readLocalNewsProjection} from '../src/news-projection.mjs';
-export function createNewsProjectionFixture(db,makeDoc,news){
- const ci=generateKeyPairSync('ed25519'),authority=generateKeyPairSync('ed25519'),editor=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+export function createNewsProjectionFixture(db,makeDoc,news,keys={}){
+ const ci=keys.ci??generateKeyPairSync('ed25519'),authority=keys.authority??generateKeyPairSync('ed25519'),editor=keys.editor??generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const pin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
  const env={TPW_DB:db,TPW_MODE:'LOCAL_DRY_RUN',TPW_RELEASE_GATE:'CLOSED',TPW_GITHUB_WRITES:'DISABLED',TPW_SYNC_CI_PUBLIC_KEY:pin(ci),TPW_SYNC_AUTHORITY_PUBLIC_KEY:pin(authority),TPW_SYNC_REPO_ID:111,TPW_SYNC_WORKFLOW_ID:222,TPW_EDITOR_PUBLIC_KEY_SPKI_B64:editor.publicKey.export({type:'spki',format:'der'}).toString('base64')};
  const signed=async(generation,previousOperation,hex,runId)=>{

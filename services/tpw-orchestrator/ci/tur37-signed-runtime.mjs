@@ -21,17 +21,18 @@ import {readTpwNextDto} from '../src/next-read-dto.mjs';
 import {interactiveRoute} from './tur48-interactive-route.mjs';
 import {testInteractive} from './tur48-interactive-browser.mjs';
 import {launchNativeProbe} from './tur52-native-workerd.mjs';
+import {launchNativeD1} from './tur56-native-d1.mjs';
 const require=createRequire(new URL('../../../apps/web/package.json',import.meta.url));
 const at='2026-11-23T00:00:00Z',hash='a'.repeat(64);
 const makeDoc=async c=>({schemaVersion:'1.0',id:c.id,kind:c.kind,status:'APPROVED',title:{tr:'Sentetik teknik duyuru',en:'Synthetic technical announcement'},summary:{tr:'Bu yalnızca yerel çalıştırma için hazırlanmış sentetik bir kayıttır.',en:'This record exists only for synthetic local acceptance testing.'},body:{tr:'Tamamen kurgusal bir metindir; gerçek bir marka, ürün, olay veya haber iddiası içermez.',en:'This entirely synthetic sample does not make any real product, manufacturer or news claim.'},sources:[{...c.source,checkedAt:at,claimHash:hash},{url:'https://independent.example.net/lab',publisher:'Synthetic laboratory',rights:'LINK_ONLY',type:'INDEPENDENT',checkedAt:at,claimHash:hash}],review:{agent:'TPW2',decision:'APPROVED',factCheck:'VERIFIED',rightsCheck:'CLEARED',translationCheck:'VERIFIED',reviewedAt:at,evidenceHash:hash},media:[],publishedAt:at,sourceDigest:await candidateDigest(c),...(c.kind==='device'?{device:{...c.device,specifications:{screen:{value:'6.3',unit:'inch',sourceHash:hash}}}}:{})});
-async function signedFixture(token){
+async function signedFixture(token,options={}){
  const {getPlatformProxy}=await import(pathToFileURL(require.resolve('wrangler')).href);
- const platform=await getPlatformProxy({configPath:fileURLToPath(new URL('../wrangler.ci-d1.jsonc',import.meta.url)),persist:false,remoteBindings:false});
+ const platform=options.platform??await getPlatformProxy({configPath:fileURLToPath(new URL('../wrangler.ci-d1.jsonc',import.meta.url)),persist:false,remoteBindings:false});
  let server;
  try{
   const db=platform.env.TPW_DB;
   for(const name of ['0001_tpw_stage.sql','0002_tpw_hourly.sql','0003_tpw_revisions.sql','0004_tpw_revision_proofs.sql','0005_tpw_revision_authority.sql','0006_tpw_local_news_projection.sql','0007_tpw_projection_evidence.sql','0008_tpw_device_evidence.sql'])for(const stmt of readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8').replace(/^--[^\n]*$/gm,'').split(';').map(x=>x.trim()).filter(Boolean))await db.prepare(stmt).run();
-  const keys=await Promise.all([0,1,2].map(()=>crypto.subtle.generateKey('Ed25519',true,['sign','verify'])));
+  const keys=options.keys??await Promise.all([0,1,2].map(()=>crypto.subtle.generateKey('Ed25519',true,['sign','verify'])));
   const pins=await Promise.all(keys.map(k=>crypto.subtle.exportKey('raw',k.publicKey).then(b64url)));
   const env={TPW_DB:db,TPW_MODE:'LOCAL_DRY_RUN',TPW_RELEASE_GATE:'CLOSED',TPW_GITHUB_WRITES:'DISABLED',TPW_EDITOR_PUBLIC_KEY:pins[0],TPW_LICENSE_PUBLIC_KEY:pins[1],TPW_REVOCATION_PUBLIC_KEY:pins[2]};
   const sign=async(k,msg)=>b64url(await crypto.subtle.sign('Ed25519',k.privateKey,canonicalBytes(msg)));
@@ -61,7 +62,7 @@ async function signedFixture(token){
    d.title={tr:'Kurgusal '+label+' haber',en:'Fictional '+label+' news'};
    d.body.tr='Sentetik XSS sınaması: </template><img src="https://example.org/x" onerror="alert(1)"> ve &lt; metin.';
    return d;
-  },news);
+  },news,options.newsKeys);
   const combined={...env,...fixture.env};
   // The news fixture has its own CI, authority and P256 editor pins; the device keys remain distinct.
 
@@ -95,19 +96,19 @@ async function signedFixture(token){
     send(res,200,bytes)
    }catch{counts.renderDenied++;send(res,503)}
   });
-  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(3135,'127.0.0.1',resolve)});
+  if(!options.nativeD1)await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(3135,'127.0.0.1',resolve)});
   const row=await db.prepare('SELECT path,document_json FROM tpw_news_projection_rows WHERE operation_id=? ORDER BY path LIMIT 1').bind(r2.operationId).first();
   const rev=current.result.revisionHash,saved=await db.prepare('SELECT article_json FROM tpw_device_evidence WHERE revision_hash=?').bind(rev).first();
   const originalNow=now;
   return {
-   reads:()=>reads,diagnostics:()=>({...counts}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
+   clock:originalNow,expiry,rev,operation:r2.operationId,newsPath:row.path,reads:()=>reads,diagnostics:()=>({...counts}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
    readNative:async()=>{reads++;try{const dto=await readTpwNextDto(combined,()=>now);counts.verified++;return {schemaVersion:'TPW_NATIVE_DTO_V1',dto,fault:renderFault?'render':envelopeFault?'envelope':'none'}}catch{counts.verificationDenied++;throw Error('NATIVE_DTO_DENIED')}},
    corruptNews:async bad=>db.prepare('UPDATE tpw_news_projection_rows SET document_json=? WHERE operation_id=? AND path=?').bind(bad?'{}':row.document_json,r2.operationId,row.path).run(),
    corruptDevice:async bad=>db.prepare('UPDATE tpw_device_evidence SET article_json=? WHERE revision_hash=?').bind(bad?'{}':saved.article_json,rev).run(),
    expire:bad=>{now=bad?expiry:originalNow},
    advance:async()=>projectLocalNews(await fixture.signed(3,r2.operationId,'c',303)),
    revoke:async()=>{const t=await candidateDigest(grantMessage(current.article.sources[0],expiry));await applyRevocation({env,token:t,epoch:0,signature:await sign(keys[2],revokeMessage(t,0)),nowFn:()=>now})},
-   close:async()=>{try{server.closeAllConnections();await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()))}finally{await platform.dispose()}}
+   close:async()=>{try{if(server.listening){server.closeAllConnections();await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()))}}finally{await platform.dispose()}}
   };
  }catch(e){try{if(server?.listening){server.closeAllConnections();await new Promise(r=>server.close(r))}}finally{await platform.dispose()}throw e}
 }
@@ -186,9 +187,9 @@ async function launchBoundWorkerd(fixture){
    return new Resp(bytes.byteLength?bytes:null,{status:res.status,headers:{'Cache-Control':res.headers.get('cache-control')||'','Content-Type':res.headers.get('content-type')||'','X-Content-Type-Options':'nosniff'}});
   }catch{return new Resp(null,{status:503,headers:{'Cache-Control':'no-store'}})}
  };
- const before=fixture.reads();
+ const before=(await fixture.reads());
  for(const req of [new Request(fixed),new Request(fixed,{method:'POST',headers:{Authorization:'Bearer '+token}}),new Request(fixed+'?x=1',{headers:{Authorization:'Bearer '+token}}),new Request('http://127.0.0.1:3136/read',{headers:{Authorization:'Bearer '+token}}),new Request('https://example.invalid/read',{headers:{Authorization:'Bearer '+token}})]){const res=await outbound(req);assert.equal(res.status,403);assert.equal((await res.arrayBuffer()).byteLength,0)}
- assert.equal(counts.denied,5);assert.equal(counts.forwarded,0);assert.equal(fixture.reads(),before);
+ assert.equal(counts.denied,5);assert.equal(counts.forwarded,0);assert.equal((await fixture.reads()),before);
  console.log('PASS TUR39 scoped outbound denial preflight (wrong auth, method, query, port, external host)');
  const denyGlobal=async()=>{counts.globalDenied++;return new Resp(null,{status:403,headers:{'Cache-Control':'no-store'}})};
  const options=convertV4MiniflareOptions({host:'127.0.0.1',port:3116,cf:false,workers:[{...workerOptions,modulesRoot:serverDir,modules,serviceBindings:{...workerOptions.serviceBindings,TPW_CI_READ:outbound},outboundService:denyGlobal}]});
@@ -197,16 +198,16 @@ async function launchBoundWorkerd(fixture){
   const url=await mf.ready;assert.equal(url.hostname,'127.0.0.1');assert.equal(url.port,'3116');
   // Single configured Worker; V4-to-V5 conversion does not preserve the config name for this lookup.
   const bindings=await mf.getBindings();assert.equal(typeof bindings.TPW_CI_READ?.fetch,'function');
-  const beforeBinding=fixture.reads();
+  const beforeBinding=(await fixture.reads());
   for(const req of [new Request(fixed),new Request(fixed,{method:'POST',headers:{Authorization:'Bearer '+token}}),new Request(fixed+'?x=1',{headers:{Authorization:'Bearer '+token}}),new Request('http://127.0.0.1:3136/read',{headers:{Authorization:'Bearer '+token}}),new Request('https://example.invalid/read',{headers:{Authorization:'Bearer '+token}})]){
    const res=await bindings.TPW_CI_READ.fetch(req);assert.equal(res.status,403);assert.equal((await res.arrayBuffer()).byteLength,0)
   }
-  assert.equal(counts.denied,10);assert.equal(counts.forwarded,0);assert.equal(fixture.reads(),beforeBinding);
+  assert.equal(counts.denied,10);assert.equal(counts.forwarded,0);assert.equal((await fixture.reads()),beforeBinding);
   console.log('PASS TUR40 actual workerd bundle and named binding five negative requests, no bridge reads');
   // Positive binding preflight distinguishes a functioning host binding from a route-side failure.
   const positive=await bindings.TPW_CI_READ.fetch(new Request(fixed,{headers:{Authorization:'Bearer '+token,Accept:'application/json','Cache-Control':'no-store'},redirect:'error',signal:AbortSignal.timeout(5000)}));
   assert.equal(positive.status,200,'BINDING_AUTHENTICATED_PREFLIGHT');assert.match(positive.headers.get('cache-control')||'',/no-store/);const positiveEnvelope=await positive.json();assert.equal(positiveEnvelope.schemaVersion,'TPW_SIGNED_RENDER_V1');assert.equal(positiveEnvelope.dto.generation,2);assert.match(positiveEnvelope.documents.tr,/data-renderer="react-static-ssr"/);
-  assert.equal(counts.forwarded,1);assert.equal(counts.denied,10);assert.equal(counts.globalDenied,0);assert.equal(fixture.reads(),beforeBinding+1);
+  assert.equal(counts.forwarded,1);assert.equal(counts.denied,10);assert.equal(counts.globalDenied,0);assert.equal((await fixture.reads()),beforeBinding+1);
   console.log('PASS TUR42 authenticated Miniflare binding preflight, exactly one verified D1 read');
   return {mf,counts,forwardedBeforeRuntime:counts.forwarded}
  }
@@ -217,6 +218,7 @@ try{process.kill(-p.c.pid,'SIGTERM')}catch(e){if(e.code!=='ESRCH')throw e}if(awa
  await assert.rejects(fetch(base+'/tpw-ci-signed/tr',{signal:AbortSignal.timeout(3000)}));}
 async function testRuntime(runtime,fixture,base,dir){
  const path=base+'/tpw-ci-signed/tr';mkdirSync(dir,{recursive:true});
+ if(runtime!=='native-d1'){
  const authless=await fetch('http://127.0.0.1:3135/read');assert.equal(authless.status,403);assert.equal((await authless.arrayBuffer()).byteLength,0);
  const direct=await fetch('http://127.0.0.1:3135/read',{headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
  assert.equal(direct.status,200,'DIRECT_AUTHENTICATED_BRIDGE_NOT_READY '+runtime);assert.match(direct.headers.get('cache-control')||'',/no-store/);
@@ -227,6 +229,7 @@ async function testRuntime(runtime,fixture,base,dir){
  const afterReady=fixture.diagnostics();
  console.log('TUR38 bridge readiness counters '+runtime+' '+JSON.stringify(Object.fromEntries(Object.keys(afterReady).map(k=>[k,afterReady[k]-beforeReady[k]]))));
  assert.equal(ready?.status,200,'SIGNED_RUNTIME_NOT_READY '+runtime);
+ }
  const checked=async(url=path,status=200,headers={})=>{
   const res=await fetch(url,{headers,cache:'no-store'});assert.equal(res.status,status);
   assert.match(res.headers.get('cache-control')||'',/no-store/);assert.match(res.headers.get('x-robots-tag')||'',/noindex/);
@@ -234,7 +237,7 @@ async function testRuntime(runtime,fixture,base,dir){
   const body=await res.text();if(status!==200)assert.equal(body,'');else assert.ok(!body.includes(token)&&!body.includes('TPW_EDITOR_PUBLIC_KEY')&&!body.includes('proof_json'));
   return body;
  };
- const before=fixture.reads();assert.match(await checked(),/data-generation="2"/);assert.match(await checked(path,200,{'if-none-match':'"old"','authorization':'Bearer client-controlled'}),/data-generation="2"/);assert.equal(fixture.reads()-before,2);
+ const before=(await fixture.reads());assert.match(await checked(),/data-generation="2"/);assert.match(await checked(path,200,{'if-none-match':'"old"','authorization':'Bearer client-controlled'}),/data-generation="2"/);assert.equal((await fixture.reads())-before,2);
  await checked(base+'/tpw-ci-signed/zz',404);await checked(path+'?generation=1',400);
  const browser=await chromium.launch(),evidence=[];
  try{
@@ -275,20 +278,25 @@ async function testRuntime(runtime,fixture,base,dir){
    assert.equal(result.executed,false);assert.equal(result.blocked,true);assert.ok(result.violations.some(x=>x.startsWith('script-src')));assert.ok(result.violations.includes('connect-src'));
   }finally{await probe.close()}
   await testInteractive({browser,fixture,base,runtime,dir:join(dir,'interactive'),sha,token});
-  const beforeFault=fixture.diagnostics();fixture.renderFault(true);await checked(path,503);fixture.renderFault(false);await checked();
-  if(runtime!=='native-workerd')assert.equal(fixture.diagnostics().renderDenied-beforeFault.renderDenied,1);
-  fixture.envelopeFault(true);await checked(path,503);fixture.envelopeFault(false);await checked();
+  const beforeFault=fixture.diagnostics();await fixture.renderFault(true);await checked(path,503);await fixture.renderFault(false);await checked();
+  if(runtime!=='native-workerd'&&runtime!=='native-d1')assert.equal(fixture.diagnostics().renderDenied-beforeFault.renderDenied,1);
+  await fixture.envelopeFault(true);await checked(path,503);await fixture.envelopeFault(false);await checked();
   console.log('PASS renderer '+runtime+' renderer failure and wrong-language envelope fail closed');
   await fixture.corruptNews(true);await checked(path,503,{'if-none-match':'"old"'});await fixture.corruptNews(false);await checked();
   await fixture.corruptDevice(true);await checked(path,503);await fixture.corruptDevice(false);await checked();
-  fixture.expire(true);await checked(path,503);fixture.expire(false);await checked();
+  await fixture.expire(true);await checked(path,503);await fixture.expire(false);await checked();
+  if(runtime==='native-d1')await fixture.adversarial(checked,path);
   await fixture.advance();assert.match(await checked(),/data-generation="3"/);assert.match(await checked(base+'/tpw-ci-interactive/tr?news=CURRENT'),/data-generation="3"/);
   await fixture.revoke();await checked(path,503,{'if-none-match':'"old"'});await checked(base+'/tpw-ci-signed/en',503);await checked(base+'/tpw-ci-interactive/tr?news=CURRENT',503);
-  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:runtime==='native-workerd'?'NATIVE_WORKERD_REACT_EDGE':'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:runtime==='native-workerd'?'REQUEST_TIME_VERIFIED_DTO_ONLY_HOST':'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='native-workerd'?'DTO_ONLY_NAMED_MINIFLARE_BINDING':runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+  assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:runtime==='native-d1'?'NATIVE_WORKERD_REACT_EDGE_AND_D1':runtime==='native-workerd'?'NATIVE_WORKERD_REACT_EDGE':'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:runtime==='native-d1'?'NATIVE_D1_BINDING_WORKER_CRYPTO':runtime==='native-workerd'?'REQUEST_TIME_VERIFIED_DTO_ONLY_HOST':'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='native-d1'?'NO_DTO_HOST_BINDING':runtime==='native-workerd'?'DTO_ONLY_NAMED_MINIFLARE_BINDING':runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
   console.log('PASS renderer '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
  }finally{await browser.close()}
 }
-if(process.env.TOPWHIZ_NATIVE_PROBE_ONLY==='1'){
+if(process.env.TOPWHIZ_NATIVE_D1_ONLY==='1'){
+ const proc=await launchNativeD1({root,source,token,require,dir:out,sha,signedFixture});
+ try{await testRuntime('native-d1',proc.fixture,proc.base,join(out,'native-d1'));assert.equal(proc.counts.globalDenied,0);assert.equal(proc.fixture.diagnostics().requests,0);await proc.finish();console.log('PASS TUR56 native D1 and Worker crypto request-time acceptance; no DTO host calls');}
+ finally{await proc.close()}
+}else if(process.env.TOPWHIZ_NATIVE_PROBE_ONLY==='1'){
  const fixture=await signedFixture(token);let proc;
  try{proc=await launchNativeProbe({root,source,fixture,token,require,dir:out,sha});await testRuntime('native-workerd',fixture,proc.base,join(out,'native-workerd'));assert.ok(proc.counts.forwarded>0);assert.equal(proc.counts.globalDenied,0);console.log('PASS TUR52 native workerd React edge static SSR, DTO-only binding '+JSON.stringify(proc.counts));}
  finally{try{if(proc)await proc.close()}finally{await fixture.close();await assert.rejects(fetch('http://127.0.0.1:3135/read',{signal:AbortSignal.timeout(3000)}))}}

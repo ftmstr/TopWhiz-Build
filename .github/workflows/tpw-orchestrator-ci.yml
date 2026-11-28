@@ -259,6 +259,32 @@ jobs:
             ${{ runner.temp }}/tpw52-native/native-workerd/interactive/*.png
             ${{ runner.temp }}/tpw52-native/native-workerd/interactive/evidence.json
 
+      - name: TUR56 native D1 authority and Worker crypto acceptance
+        env:
+          TOPWHIZ_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOPWHIZ_NATIVE_D1_ONLY: '1'
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+          NEXT_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          node services/tpw-orchestrator/ci/tur37-signed-runtime.mjs "$RUNNER_TEMP/tpw56-native-d1"
+          test ! -e apps/web/app/tpw-ci-signed
+          test ! -e apps/web/app/tpw-ci-interactive
+          git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
+      - name: Upload TUR56 native D1 authority evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur56-native-d1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tpw56-native-d1/native-d1-boundary.json
+            ${{ runner.temp }}/tpw56-native-d1/native-d1/*.png
+            ${{ runner.temp }}/tpw56-native-d1/native-d1/evidence.json
+            ${{ runner.temp }}/tpw56-native-d1/native-d1/interactive/*.png
+            ${{ runner.temp }}/tpw56-native-d1/native-d1/interactive/evidence.json
+
   windows-unified-demo:
     needs: synthetic-safety
     runs-on: windows-2025

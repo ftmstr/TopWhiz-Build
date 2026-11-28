@@ -1,5 +1,5 @@
 /** Server-side read boundary for a future Next.js adapter. No transport or public route. */
-import {loadUnifiedView} from './local-unified-view.mjs';
+import {loadUnifiedView} from './local-unified-read.mjs';
 const fields=Object.freeze(['screen','chip','ram','storage','battery','weight','network']);
 const HASH=/^[a-f0-9]{64}$/;
 const str=(s,max)=>typeof s==='string'&&s.length>0&&s.length<=max;
