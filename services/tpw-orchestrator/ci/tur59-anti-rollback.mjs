@@ -18,7 +18,7 @@ async function snapshot(db){
 }
 async function restore(db,s){
  const stmts=[...tables].reverse().map(t=>db.prepare('DELETE FROM '+t));
- for(const t of tables)for(const row of s.rows[t]){const k=Object.keys(row);assert.ok(k.every(x=>/^[a-z_]+$/.test(x)));stmts.push(db.prepare('INSERT INTO '+t+'('+k.join(',')+') VALUES('+k.map(()=>'?').join(',')+')').bind(...k.map(x=>row[x])))}
+ for(const t of tables)for(const row of s.rows[t]){const k=Object.keys(row);assert.ok(k.every(x=>/^[a-z_][a-z0-9_]*$/.test(x)));stmts.push(db.prepare('INSERT INTO '+t+'('+k.join(',')+') VALUES('+k.map(()=>'?').join(',')+')').bind(...k.map(x=>row[x])))}
  const r=await db.batch(stmts);assert.ok(r.every(x=>x.success));assert.equal((await snapshot(db)).hash,s.hash,'FULL_LOGICAL_SNAPSHOT_HASH');
 }
 const keyPin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
