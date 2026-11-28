@@ -38,47 +38,7 @@ export async function openRootAuthority({root,Resp,existingPins}){
   await owner.query('REVOKE ALL ON SCHEMA '+schema+' FROM PUBLIC');
   await owner.query('CREATE TABLE '+t+'(singleton integer PRIMARY KEY CHECK(singleton=1),serial bigint NOT NULL CHECK(serial>0),generation bigint NOT NULL CHECK(generation>0),epoch bigint NOT NULL CHECK(epoch>=0),digest text NOT NULL CHECK(length(digest)=64),payload jsonb NOT NULL,proof text NOT NULL)');
   await owner.query('REVOKE ALL ON '+t+' FROM PUBLIC');
-  await owner.query(`CREATE FUNCTION ${fn}(expected bigint,prior text,nserial bigint,ngeneration bigint,nepoch bigint,ndigest text,npayload jsonb,nproof text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $f$ BEGIN UPDATE ${t} SET serial=nserial,generation=ngeneration,epoch=nepoch,digest=ndigest,payload=npayload,proof=nproof WHERE singleton=1 AND serial=expected AND digest=prior AND nserial=serial+1 AND ngeneration>=generation AND nepoch>=epoch AND (npayload->>'previous')=digest AND (npayload->>'serial')::bigint=nserial AND (npayload->>'generation')::bigint=ngeneration AND (npayload->>'epoch')::bigint=nepoch; RETURN FOUND; END; $f/** Disposable real PG16 fixture. Separate login sessions; root administrator remains trusted. */
-import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
-import {generateKeyPairSync,randomBytes,sign,verify} from 'node:crypto';
-import {join} from 'node:path';
-import {canonicalBytes,canonicalHash} from '../src/canonical.mjs';
-import {rootStateMessage,rootChallengeMessage,validRoot} from './tur65-root-read.mjs';
-const keyPin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
-const proof=(message,key)=>sign(null,canonicalBytes(message),key.privateKey).toString('base64url');
-const stateDigest=s=>canonicalHash(rootStateMessage(s));
-const shape=(serial,c,previous)=>({serial,generation:c.generation,operation:c.operation,epoch:c.epoch,headsHash:c.headsHash,previous});
-export async function openRootAuthority({root,Resp,existingPins}){
- const raw=process.env.TUR65_DATABASE_URL||'',u=new URL(raw);
- assert.equal(process.env.CI,'true');assert.equal(process.env.TUR65_DISPOSABLE_PG16,'1');
- assert.equal(u.protocol,'postgresql:');assert.equal(u.hostname,'127.0.0.1');assert.equal(u.port,'5432');assert.equal(u.pathname,'/topwhiz_test');assert.equal(u.username,'topwhiz_test');assert.equal(u.search+u.hash,'');
- const pg=createRequire(join(root,'services/prices-worker/package.json'))('pg');
- const names=['owner','writer','reader','content'].map(x=>'tw65_'+x+'_'+randomBytes(5).toString('hex'));
- const passwords=names.map(()=>randomBytes(20).toString('hex')),schema='tw65_'+randomBytes(5).toString('hex');
- const issuer=generateKeyPairSync('ed25519'),readerKey=generateKeyPairSync('ed25519'),wrong=generateKeyPairSync('ed25519');
- assert.equal(new Set([...existingPins,keyPin(issuer),keyPin(readerKey)]).size,8);
- const rootClient=new pg.Client({connectionString:raw,statement_timeout:5000,connectionTimeoutMillis:5000});
- const clients=[],created=[];let schemaCreated=false,closed=false,mode='normal',last,initialRow;
- const counts={rootCalls:0,readerQueries:0};const acl=[];
- const close=async()=>{if(closed)return;closed=true;try{for(const c of clients)await c.end();if(schemaCreated)await rootClient.query('DROP SCHEMA '+schema+' CASCADE');for(const n of created.reverse())await rootClient.query('DROP ROLE '+n)}finally{await rootClient.end()}};
- try{
-  await rootClient.connect();
-  const version=Number((await rootClient.query("SELECT current_setting('server_version_num') AS n")).rows[0].n);assert.ok(version>=160000&&version<170000);
-  for(let i=0;i<names.length;i++){await rootClient.query("CREATE ROLE "+names[i]+" LOGIN PASSWORD '"+passwords[i]+"' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT");created.push(names[i])}
-  await rootClient.query('CREATE SCHEMA '+schema+' AUTHORIZATION '+names[0]);schemaCreated=true;
-  for(let i=0;i<names.length;i++){
-   const url=new URL(raw);url.username=names[i];url.password=passwords[i];const c=new pg.Client({connectionString:url.href,statement_timeout:5000,connectionTimeoutMillis:5000});await c.connect();clients.push(c);
-   const who=(await c.query("SELECT session_user AS login,current_user AS effective,pg_backend_pid() AS pid,rolsuper,rolcreaterole,rolcreatedb,rolreplication FROM pg_roles WHERE rolname=session_user")).rows[0];
-   assert.equal(who.login,names[i]);assert.equal(who.effective,names[i]);for(const k of ['rolsuper','rolcreaterole','rolcreatedb','rolreplication'])assert.equal(who[k],false);
-   acl.push({role:['owner','writer','reader','content'][i],pid:who.pid,restricted:true});
-  }
-  assert.equal(new Set(acl.map(x=>x.pid)).size,4);
-  const [owner,writer,reader,contentAdmin]=clients,t=schema+'.checkpoint',fn=schema+'.advance_root';
-  await owner.query('REVOKE ALL ON SCHEMA '+schema+' FROM PUBLIC');
-  await owner.query('CREATE TABLE '+t+'(singleton integer PRIMARY KEY CHECK(singleton=1),serial bigint NOT NULL CHECK(serial>0),generation bigint NOT NULL CHECK(generation>0),epoch bigint NOT NULL CHECK(epoch>=0),digest text NOT NULL CHECK(length(digest)=64),payload jsonb NOT NULL,proof text NOT NULL)');
-  await owner.query('REVOKE ALL ON '+t+' FROM PUBLIC');
-);
+  await owner.query(`CREATE FUNCTION ${fn}(expected bigint,prior text,nserial bigint,ngeneration bigint,nepoch bigint,ndigest text,npayload jsonb,nproof text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $f$ BEGIN UPDATE ${t} SET serial=nserial,generation=ngeneration,epoch=nepoch,digest=ndigest,payload=npayload,proof=nproof WHERE singleton=1 AND serial=expected AND digest=prior AND nserial=serial+1 AND ngeneration>=generation AND nepoch>=epoch AND (npayload->>'previous')=digest AND (npayload->>'serial')::bigint=nserial AND (npayload->>'generation')::bigint=ngeneration AND (npayload->>'epoch')::bigint=nepoch; RETURN FOUND; END; $f$`);
   const sig=fn+'(bigint,text,bigint,bigint,bigint,text,jsonb,text)';
   await owner.query('REVOKE ALL ON FUNCTION '+sig+' FROM PUBLIC');
   await owner.query('GRANT USAGE ON SCHEMA '+schema+' TO '+names[1]+','+names[2]+','+names[3]);
