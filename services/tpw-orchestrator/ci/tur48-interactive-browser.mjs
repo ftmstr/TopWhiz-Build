@@ -3,7 +3,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 export async function testInteractive({browser,fixture,base,runtime,dir,sha,token}){
- mkdirSync(dir,{recursive:true});const evidence=[],tur84=[],path=base+'/tpw-ci-interactive/tr';
+ mkdirSync(dir,{recursive:true});const evidence=[],tur84=[],tur85=[],detailEvidence=[],detailRequests=[],path=base+'/tpw-ci-interactive/tr';
  const checked=async (query,status=200)=>{
   const r=await fetch(path+query,{cache:'no-store',headers:{Authorization:'Bearer client-controlled','X-TPW-CI-View':'left=client-controlled'}});
   assert.equal(r.status,status);assert.match(r.headers.get('cache-control')||'',/no-store/);assert.match(r.headers.get('x-robots-tag')||'',/noindex/);
@@ -39,6 +39,8 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  }
  await checked('?left='+('a'.repeat(64))+'&right='+('a'.repeat(64)),400);
  const unknownBefore=(await fixture.reads());await checked('?left='+('a'.repeat(64))+'&right='+('b'.repeat(64)),400);assert.equal((await fixture.reads())-unknownBefore,1);
+ const badDevice=[["malformed","?device=invalid",400,0],["empty","?device=",400,0],["duplicate","?device="+("a".repeat(64))+"&device="+("a".repeat(64)),400,0],["unknown","?device="+("0".repeat(64)),404,1]];
+ for(const [name,query,status,reads] of badDevice){const before=await fixture.reads();await checked(query,status);assert.equal((await fixture.reads())-before,reads);detailRequests.push({name,status,reads,pass:true})}
  const baseline=await fetch(base+'/tpw-ci-signed/tr');assert.match(baseline.headers.get('content-security-policy')||'',/form-action 'none'/);assert.doesNotMatch(await baseline.text(),/data-interactive/);
  for(const [layout,width,height] of [['desktop',1920,1080],['mobile',390,844]])for(const lang of ['tr','en']){
   const page=await browser.newPage({viewport:{width,height},isMobile:layout==='mobile',hasTouch:layout==='mobile'}),external=[],errors=[];
@@ -81,6 +83,32 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
     const sizes=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert.ok(sizes.scroll<=sizes.viewport+1);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
     await page.evaluate(()=>scrollTo(0,0));const file=layout+'-'+lang+'-'+theme+'.png';await page.screenshot({path:join(dir,file),fullPage:true,animations:'disabled'});const bytes=readFileSync(join(dir,file));evidence.push({file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),lang,theme,width,height,layout:sizes,externalRequests:0,pageErrors:0});
    }assert.equal(bg.size,2);
+   // TUR85: fresh signed detail request, exact variant and all seven values.
+   await page.goto(url);const card=page.locator('#phones article').first();
+   const id=await card.getAttribute('data-variant'),label=await card.locator('h3').innerText();
+   const snapshot=await card.locator('[data-tur84-spec]').evaluateAll(els=>els.map(e=>({field:e.getAttribute('data-tur84-spec'),value:e.querySelector('strong').textContent,unknown:e.querySelector('strong').getAttribute('data-tur84-unknown')})));
+   const detailLink=card.locator('[data-device-details]'),detailUrl=await detailLink.getAttribute('href');
+   const checks85={link:new URL(detailUrl,base).searchParams.get('device')===id};
+   const navRead=async locator=>{const before=await fixture.reads();const [response]=await Promise.all([page.waitForNavigation({waitUntil:'load'}),locator.click()]);return {status:response?.status(),reads:(await fixture.reads())-before}};
+   let n=await navRead(detailLink);checks85.fresh=n.status===200&&n.reads===1;
+   const pane=page.locator('[data-tur85-detail]');checks85.identity=await pane.getAttribute('data-tur85-detail')===id&&await page.locator('#detail-variant').innerText()===id;
+   checks85.label=await page.locator('#detail-title').innerText()===label;
+   const actual=await pane.locator('[data-tur84-spec]').evaluateAll(els=>els.map(e=>({field:e.getAttribute('data-tur84-spec'),value:e.querySelector('strong').textContent,unknown:e.querySelector('strong').getAttribute('data-tur84-unknown')})));
+   checks85.specs=actual.length===7&&JSON.stringify(actual)===JSON.stringify(snapshot);
+   const known=actual.filter(x=>x.unknown==='false').length;
+   checks85.coverage=Number(await page.locator('#detail-coverage').getAttribute('value'))===known&&await pane.locator('[data-known-count]').getAttribute('data-known-count')===String(known);
+   checks85.gates=await page.locator('[data-dp-state=DISABLED]').count()===1&&await page.locator('script,img,iframe,object,embed,[style]').count()===0&&(await page.locator('body').innerText()).includes('HARD NO-GO');
+   const size85=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+   checks85.layout=size85.scroll<=size85.viewport+1;
+   await page.evaluate(()=>scrollTo(0,0));const file85='detail-'+layout+'-'+lang+'.png';await page.screenshot({path:join(dir,file85),fullPage:true,animations:'disabled'});const bytes85=readFileSync(join(dir,file85));detailEvidence.push({file:file85,bytes:bytes85.length,sha256:createHash('sha256').update(bytes85).digest('hex'),lang,width,height,variant:id,layout:size85});
+   const switchLink=page.locator('a[hreflang="'+(lang==='tr'?'en':'tr')+'"]');n=await navRead(switchLink);
+   checks85.language=n.status===200&&n.reads===1&&await page.locator('html').getAttribute('lang')===(lang==='tr'?'en':'tr')&&await page.locator('[data-tur85-detail]').getAttribute('data-tur85-detail')===id;
+   n=await navRead(page.locator('#detail-back'));checks85.back=n.status===200&&n.reads===1&&await page.locator('#phones article').count()===2&&await page.locator('[data-tur85-detail]').count()===0;
+   n=await navRead(page.locator('[data-device-details="'+id+'"]'));assert.equal(n.status,200);
+   n=await navRead(page.locator('#detail-add'));checks85.compare=n.status===200&&n.reads===1&&await page.locator('#pick-right').inputValue()===id&&await page.locator('#pick-left').inputValue()!==id&&await page.locator('#compare tbody tr').count()===7;
+   checks85.clean=external.length===0&&errors.length===0;
+   assert.equal(Object.keys(checks85).length,12);assert.ok(Object.values(checks85).every(Boolean),'TUR85_DETAIL '+JSON.stringify(checks85));tur85.push({lang,width,height,variant:id,checks:checks85});
+
   }finally{await page.close()}
  }
  // Chromium enforcement on the separate form-enabled document.
@@ -96,6 +124,8 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  await fixture.renderFault(true);await checked('?news=CURRENT',503);await fixture.renderFault(false);await checked('?news=CURRENT');
  await fixture.envelopeFault(true);await checked('?news=CURRENT',503);await fixture.envelopeFault(false);await checked('?news=CURRENT');
  await fixture.expire(true);await checked('?phone=TR',503);await fixture.expire(false);await checked('?phone=TR');
- assert.equal(evidence.length,8);assert.equal(tur84.length,4);const tur84Pass=tur84.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(tur84Pass,40);console.log('PASS TUR84 '+runtime+' shared signed presentation 40/40; existing 8 PNG');writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,tur84:{pass:tur84Pass,total:40,source:'REQUEST_TIME_VERIFIED_SYNTHETIC_D1',cases:tur84},chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+ const lastId=tur85.at(-1).variant;await fixture.expire(true);try{await checked('?device='+lastId,503);detailRequests.push({name:'expired',status:503,pass:true})}finally{await fixture.expire(false)}await checked('?device='+lastId);
+ assert.equal(tur85.length,4);assert.equal(detailEvidence.length,4);assert.equal(detailRequests.length,5);const pass85=tur85.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0)+detailRequests.filter(x=>x.pass).length;assert.equal(pass85,53);console.log('PASS TUR85 '+runtime+' verified device detail 53/53; 4 new PNG');
+ assert.equal(evidence.length,8);assert.equal(tur84.length,4);const tur84Pass=tur84.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(tur84Pass,40);console.log('PASS TUR84 '+runtime+' shared signed presentation 40/40; existing 8 PNG');writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,tur84:{pass:tur84Pass,total:40,source:'REQUEST_TIME_VERIFIED_SYNTHETIC_D1',cases:tur84},tur85:{pass:pass85,total:53,cases:tur85,requests:detailRequests,images:detailEvidence},chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
  console.log('PASS TUR48 '+runtime+' interactive signed GET, bounded query, search, variant pair, known difference, XSS, native form CSP, fault recovery, 8 PNG');
 }
