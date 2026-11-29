@@ -129,11 +129,12 @@ const {renderSignedDocument,renderInteractiveDocument,parseView,viewKey}=await (
   const modulePath=join(rendererDir,'document.mjs');writeFileSync(modulePath,result.outputText,{flag:'wx'});
   const mod=await import(pathToFileURL(modulePath).href);assert.equal(typeof mod.renderSignedDocument,'function');
   const compile=async(name,ext)=>{
-   const input=readFileSync(join(root,'apps/web/ci',name+ext),'utf8');
+   const input=readFileSync(join(root,'apps/web/ci',name+ext),'utf8').replace('from "./tur84-presentation"','from "./tur84-presentation.mjs"');
    const result=ts.transpileModule(input,{fileName:name+ext,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}});
    assert.equal((result.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
    const target=join(rendererDir,name+'.mjs');writeFileSync(target,result.outputText,{flag:'wx'});return import(pathToFileURL(target).href)
   };
+  await compile('tur84-presentation','.tsx');
   const view=await compile('tpw-interactive-view','.ts'),interactiveDoc=await compile('tpw-interactive-document','.tsx');
   assert.equal(typeof interactiveDoc.renderInteractiveDocument,'function');
   console.log('PASS TUR46 isolated Node React renderer loaded');return {...view,...interactiveDoc,renderSignedDocument:mod.renderSignedDocument};
