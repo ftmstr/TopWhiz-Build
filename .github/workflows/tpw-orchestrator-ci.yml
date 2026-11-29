@@ -255,6 +255,7 @@ jobs:
         run: |
           set -euo pipefail
           node services/tpw-orchestrator/ci/tur37-signed-runtime.mjs "$RUNNER_TEMP/tpw52-native"
+          node -e 'const fs=require("node:fs");for(const p of process.argv.slice(1)){const x=JSON.parse(fs.readFileSync(p,"utf8"));if(x.head!==process.env.TOPWHIZ_EXPECTED_HEAD)throw new Error("TUR80_NATIVE_EXACT_HEAD_MISMATCH "+p)}console.log("PASS TUR80 native workerd three JSON exact-head provenance")' "$RUNNER_TEMP/tpw52-native/native-boundary.json" "$RUNNER_TEMP/tpw52-native/native-workerd/evidence.json" "$RUNNER_TEMP/tpw52-native/native-workerd/interactive/evidence.json"
           test ! -e apps/web/app/tpw-ci-signed
           test ! -e apps/web/app/tpw-ci-interactive
           git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
@@ -514,6 +515,7 @@ jobs:
           set -euo pipefail
           node services/tpw-orchestrator/ci/tur79-barrier-runtime.mjs "$RUNNER_TEMP/tpw79-barrier"
           node services/tpw-orchestrator/ci/tur79-offline-verify.mjs "$RUNNER_TEMP/tpw79-barrier/barrier-boundary.json"
+          node services/tpw-orchestrator/ci/tur80-ack-offline.mjs "$RUNNER_TEMP/tpw79-barrier/barrier-v2.json" "$RUNNER_TEMP/tpw79-barrier/barrier-boundary.json"
           test ! -e apps/web/app/tpw-ci-barrier
           git diff --exit-code HEAD -- apps/web pnpm-lock.yaml ':!apps/web/next-env.d.ts'
           git diff HEAD -- apps/web/next-env.d.ts
@@ -525,6 +527,12 @@ jobs:
           name: tpw-tur79-barrier-boundary
           if-no-files-found: error
           path: ${{ runner.temp }}/tpw79-barrier/barrier-boundary.json
+      - name: Upload TUR80 signed receiver ACK boundary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur80-receiver-ack-boundary
+          if-no-files-found: error
+          path: ${{ runner.temp }}/tpw79-barrier/barrier-v2.json
 
   windows-unified-demo:
     needs: synthetic-safety
