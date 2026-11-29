@@ -1,7 +1,7 @@
 /** CI only. Real PostgreSQL16 row-locked admission and local drain ledger. */
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {randomBytes,createPublicKey,verify} from 'node:crypto';
+import {randomBytes,createPublicKey,verify,createHash} from 'node:crypto';
 import {canonicalBytes} from '../src/canonical.mjs';
 import {join} from 'node:path';
 export async function openBarrier(root,receiverPublicPin){
@@ -22,7 +22,7 @@ export async function openBarrier(root,receiverPublicPin){
  await owner.query('REVOKE ALL ON SCHEMA '+s+' FROM PUBLIC');
  await owner.query('CREATE TABLE '+A+"(id text PRIMARY KEY,generation integer NOT NULL CHECK(generation>0),phase text NOT NULL CHECK(phase IN ('open','requested','draining','effective_local','quarantined')))");
  await owner.query('CREATE TABLE '+L+"(asset text REFERENCES "+A+"(id),token text NOT NULL,generation integer NOT NULL,holder text NOT NULL,expires timestamptz NOT NULL,state text NOT NULL CHECK(state IN ('active','local_terminal','uncertain')),PRIMARY KEY(asset,token))");
- await owner.query('CREATE TABLE '+ACK+'(asset text NOT NULL,token text NOT NULL,generation integer NOT NULL,nonce text NOT NULL,sha256 text NOT NULL,byte_count integer NOT NULL,accepted_at timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(asset,token),FOREIGN KEY(asset,token) REFERENCES '+L+'(asset,token))');
+ await owner.query('CREATE TABLE '+ACK+'(asset text NOT NULL,token text NOT NULL,generation integer NOT NULL,nonce text NOT NULL UNIQUE,sha256 text NOT NULL,byte_count integer NOT NULL,accepted_at timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(asset,token),FOREIGN KEY(asset,token) REFERENCES '+L+'(asset,token))');
  const sql='CREATE FUNCTION '+F+'(op text,aid text,tok text,g integer,ttl integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $f$ DECLARE a '+A+'%ROWTYPE; l '+L+'%ROWTYPE; BEGIN '
  +"IF (op IN ('admit','renew','check','terminal') AND session_user NOT IN ('"+roles[1]+"','"+roles[2]+"')) OR (op IN ('request','drain','expire','timeout','complete') AND session_user <> '"+roles[3]+"') THEN RAISE EXCEPTION 'role denied' USING ERRCODE='42501'; END IF; "
  +'SELECT * INTO a FROM '+A+' WHERE id=aid FOR UPDATE; IF NOT FOUND THEN RETURN false; END IF; '
@@ -64,6 +64,9 @@ export async function openBarrier(root,receiverPublicPin){
  const state=async id=>({asset:(await reader.query('SELECT * FROM '+A+' WHERE id=$1',[id])).rows[0],leases:(await reader.query('SELECT token,generation,state,extract(epoch from expires)::text AS expires FROM '+L+' WHERE asset=$1 ORDER BY token',[id])).rows,acks:(await reader.query('SELECT token,generation,nonce,sha256,byte_count FROM '+ACK+' WHERE asset=$1 ORDER BY token',[id])).rows});
  const receiverAck=async(message,signature)=>{
   if(!Array.isArray(message)||message.length!==7||message[0]!=='TPW_CI_RECEIVER_APP_ACK_V1')return false;
+  const [,asset,token,generation,nonce,digest,bytes]=message;
+  // CI-only known synthetic payload; not a production proof of actual receipt.
+  if(typeof asset!=='string'||asset.length>128||typeof token!=='string'||!/^[a-f0-9]{32}$/.test(token)||!Number.isSafeInteger(generation)||generation<1||typeof nonce!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(nonce)||Buffer.from(nonce,'base64url').toString('base64url')!==nonce||bytes!==8192||digest!==createHash('sha256').update(Buffer.alloc(8192,0x54)).digest('hex'))return false;
   let proof;try{proof=Buffer.from(signature,'base64url')}catch{return false}if(proof.length!==64||!verify(null,canonicalBytes(message),receiverKey,proof))return false;
   return (await receiver.query('SELECT '+ACKF+'($1,$2,$3,$4,$5,$6) ok',message.slice(1))).rows[0].ok;
  };

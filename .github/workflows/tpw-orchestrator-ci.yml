@@ -516,6 +516,7 @@ jobs:
           node services/tpw-orchestrator/ci/tur79-barrier-runtime.mjs "$RUNNER_TEMP/tpw79-barrier"
           node services/tpw-orchestrator/ci/tur79-offline-verify.mjs "$RUNNER_TEMP/tpw79-barrier/barrier-boundary.json"
           node services/tpw-orchestrator/ci/tur80-ack-offline.mjs "$RUNNER_TEMP/tpw79-barrier/barrier-v2.json" "$RUNNER_TEMP/tpw79-barrier/barrier-boundary.json"
+          node services/tpw-orchestrator/ci/tur81-ack-offline.mjs "$RUNNER_TEMP/tpw79-barrier/ack-trust-boundary.json" "$RUNNER_TEMP/tpw79-barrier/barrier-v2.json"
           test ! -e apps/web/app/tpw-ci-barrier
           git diff --exit-code HEAD -- apps/web pnpm-lock.yaml ':!apps/web/next-env.d.ts'
           git diff HEAD -- apps/web/next-env.d.ts
@@ -533,6 +534,12 @@ jobs:
           name: tpw-tur80-receiver-ack-boundary
           if-no-files-found: error
           path: ${{ runner.temp }}/tpw79-barrier/barrier-v2.json
+      - name: Upload TUR81 bounded receiver ACK trust evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur81-ack-trust
+          if-no-files-found: error
+          path: ${{ runner.temp }}/tpw79-barrier/ack-trust-boundary.json
 
   windows-unified-demo:
     needs: synthetic-safety

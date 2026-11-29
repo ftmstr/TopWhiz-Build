@@ -9,6 +9,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {openBarrier} from './tur79-barrier-pg.mjs';
+import {startSigner} from './tur81-ack-signer.mjs';
+import {exerciseTrust} from './tur81-ack-trust.mjs';
 import {canonicalBytes,canonicalHash} from '../src/canonical.mjs';
 import {sign} from 'node:crypto';
 import {CHUNK} from './tur79-barrier-handler.mjs';
@@ -25,10 +27,10 @@ const deadline=async(p,ms,label)=>{let timer;try{return await Promise.race([p,ne
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r});return {promise,resolve}};
 const events=new Map();let seq=0;
 function mark(c,type,extra={}){const e={seq:++seq,monotonicNs:process.hrtime.bigint().toString(),type,...extra};c.events.push(e);return e}
-let ledger;const receipts=[],key=generateKeyPairSync('ed25519'),ackKey=generateKeyPairSync('ed25519'),ackEvidence=[];
-const receiverAckClaim=(id,token)=>{
+let ledger,ackSigner;const receipts=[],key=generateKeyPairSync('ed25519'),ackEvidence=[],trustEvidence=[];
+const receiverAckClaim=async(id,token)=>{
  const message=['TPW_CI_RECEIVER_APP_ACK_V1',id,token,1,randomBytes(32).toString('base64url'),createHash('sha256').update(Buffer.alloc(CHUNK*2,0x54)).digest('hex'),CHUNK*2];
- return {message,signature:sign(null,canonicalBytes(message),ackKey.privateKey).toString('base64url')};
+ return {message,signature:await ackSigner.sign(message)};
 };
 const receipt=async(c,op,ok)=>{const state=await ledger.state(c.id),message=['TPW_CI_BARRIER_RECEIPT_V1',c.id,op,ok,state];const e=mark(c,'ledger-observed',{op,ok,digest:await canonicalHash(message)});receipts.push({seq:e.seq,message,signature:sign(null,canonicalBytes(message),key.privateKey).toString('base64url')});return e.seq};
 const ctrl=async request=>{
@@ -60,7 +62,7 @@ async function testRuntime(runtime,base){
  const cases=[],id0='sql-'+randomBytes(8).toString('hex');await ledger.init(id0);
  const t=randomBytes(16).toString('hex'),race=await Promise.all([ledger.writer('admit',id0,t,1),ledger.writer2('admit',id0,t,1)]);assert.deepEqual([...race].sort(),[false,true]);const winner=race[0]?ledger.writer:ledger.writer2,loser=race[0]?ledger.writer2:ledger.writer;
  assert.equal(await loser('terminal',id0,t,1),false);assert.equal(await winner('renew',id0,t,1),true);assert.equal(await winner('terminal',id0,t,2),false);
- const early=receiverAckClaim(id0,t);assert.equal(await ledger.receiverAck(early.message,early.signature),false);
+ const early=await receiverAckClaim(id0,t);assert.equal(await ledger.receiverAck(early.message,early.signature),false);
  assert.equal(await ledger.rights('request',id0,'',1),true);assert.equal(await ledger.rights('request',id0,'',1),false);assert.equal(await ledger.rights('drain',id0,'',2),true);assert.equal(await winner('renew',id0,t,1),false);assert.equal(await ledger.rights('complete',id0,'',2),false);
  assert.equal(await winner('terminal',id0,t,1),true);assert.equal(await winner('terminal',id0,t,1),false);assert.equal(await ledger.rights('complete',id0,'',2),true);
  const expireId='expire-'+randomBytes(8).toString('hex');await ledger.init(expireId);assert.equal(await ledger.writer('admit',expireId,t,1,50),true);await sleep(120);assert.equal(await ledger.rights('request',expireId,'',1),true);assert.equal(await ledger.rights('drain',expireId,'',2),true);assert.equal(await ledger.rights('expire',expireId,'',2),true);assert.equal(await ledger.writer('terminal',expireId,t,1),false);assert.equal(await ledger.rights('complete',expireId,'',2),false);assert.equal(await ledger.rights('timeout',expireId,'',2),true);assert.equal((await ledger.state(expireId)).asset.phase,'quarantined');
@@ -80,7 +82,7 @@ async function testRuntime(runtime,base){
    const res=await fetch(base+'/tpw-ci-barrier/'+id,{signal:AbortSignal.timeout(5000)});assert.equal(res.status,503);assert.equal((await res.arrayBuffer()).byteLength,0);
    if(mode==='buffer'){
     assert.equal(await admin('complete'),true);assert.equal((await ledger.state(id)).asset.phase,'effective_local');c.commitSeq=mark(c,'independent-reader-effective-local').seq;
-    const claim=receiverAckClaim(id,c.token),bad=Buffer.from(claim.signature,'base64url');bad[0]^=1;
+    const claim=await receiverAckClaim(id,c.token),bad=Buffer.from(claim.signature,'base64url');bad[0]^=1;
     assert.equal(await ledger.receiverAck(claim.message,bad.toString('base64url')),false);
     const bytesBeforeClaim=c.events.filter(e=>e.type==='receiver-data').reduce((a,e)=>a+e.bytes,0);
     assert.equal(bytesBeforeClaim,CHUNK);
@@ -94,15 +96,17 @@ async function testRuntime(runtime,base){
    }else if(mode==='drain'){
     assert.equal(await admin('complete'),false);c.commitSeq=mark(c,'independent-reader-draining').seq;cl.resume();c.release.resolve();assert.equal(await deadline(c.terminal.promise,10000,'DRAIN_TERMINAL_TIMEOUT'),true);result=await deadline(cl.result,10000,'DRAIN_RECEIVER_TIMEOUT');assert.equal(result.bytes,4096);assert.equal(result.postCommitApplicationBytes,0);assert.equal(await admin('complete'),true);
    }else{
-    assert.equal(await admin('complete'),false);cl.abort();result=await deadline(cl.result,5000,'ABORT_TIMEOUT');assert.equal(result.bytes,4096);assert.equal(await admin('timeout'),true);assert.equal(await ledger.writer('terminal',id,c.token,1),false);assert.equal(await admin('complete'),false);const late=receiverAckClaim(id,c.token);assert.equal(await ledger.receiverAck(late.message,late.signature),false);c.release.resolve();
+    assert.equal(await admin('complete'),false);cl.abort();result=await deadline(cl.result,5000,'ABORT_TIMEOUT');assert.equal(result.bytes,4096);assert.equal(await admin('timeout'),true);assert.equal(await ledger.writer('terminal',id,c.token,1),false);assert.equal(await admin('complete'),false);const late=await receiverAckClaim(id,c.token);assert.equal(await ledger.receiverAck(late.message,late.signature),false);c.release.resolve();
    }
    assert.equal(result.sha256,createHash('sha256').update(Buffer.alloc(result.bytes,0x54)).digest('hex'));await sleep(250);
    cases.push({mode,id,receiver:result,requestSeq,commitObservedSeq:c.commitSeq,events:c.events,final:await ledger.state(id),newAdmission:{status:503,bytes:0}});console.log('PASS TUR79 measured '+runtime+' '+mode+' '+JSON.stringify({receiver:result,phase:cases.at(-1).final.asset.phase}));
   }finally{c.release.resolve();cl.close()}
  }
+ trustEvidence.push(await exerciseTrust(ledger,ackSigner,runtime));
  evidence.push({runtime,pgVersion:ledger.version,identities:ledger.identities,acl:ledger.acl,sql,cases});events.clear();
 }
 try{
+ ackSigner=await startSigner();
  assert.equal(existsSync(route),false);mkdirSync(route);ownedRoute=true;mkdirSync(join(route,'[case]'));
  const common={bundle:true,format:'esm',target:'es2022',logLevel:'silent'};
  await esbuild.build({...common,platform:'node',entryPoints:[join(ci,'tur79-barrier-handler.mjs')],outfile:join(route,'[case]','handler.mjs')});
@@ -120,7 +124,7 @@ export async function GET(request){
  await esbuild.build({...common,platform:'browser',entryPoints:[join(ci,'tur79-barrier-worker.mjs')],outfile:join(dir,'worker.mjs')});
  await run(['--filter','@topwhiz/web','build']);
  for(const runtime of ['next-production','native-workerd']){
-  ledger=await openBarrier(root,pin(ackKey));const pins={};
+  ledger=await openBarrier(root,ackSigner.pin);const pins={};
   const port=runtime==='next-production'?3150:3151,base='http://127.0.0.1:'+port;
   try{
    if(runtime==='next-production'){
@@ -149,6 +153,8 @@ export async function GET(request){
  assert.equal(evidence.length,2);assert.equal(globalDenied,0);
  assert.equal(ackEvidence.length,2);
  mkdirSync(out,{recursive:true});writeFileSync(join(out,'barrier-boundary.json'),JSON.stringify({head,scope:'CI_ONLY_LOCAL_TERMINAL_DRAIN_NOT_RECEIVER_ACK',runtimes:evidence,receipts,publicPin:pin(key),globalDenied,portsClosed:true,release:'HARD_NO_GO',issue22:'OPEN',receiverLastByte:'BLOCKED',workerCrash:'NOT_RUN',physicalNetwork:'NOT_VERIFIED',realR2:'NOT_RUN',productionIAM:'NOT_VERIFIED'},null,2)+'\n');
- writeFileSync(join(out,'barrier-v2.json'),JSON.stringify({head,scope:'CI_ONLY_SIGNED_ACK_NOT_RECEIVER_LAST_BYTE',receiverAckPublicPin:pin(ackKey),ackEvidence,localTerminalNotReceiverAck:true,clientSignerMayLie:true,sqlDoesNotVerifySignature:true,productionIAM:'NOT_VERIFIED',release:'HARD_NO_GO',issue22:'OPEN',receiverLastByte:'BLOCKED'},null,2)+'\n');
+ writeFileSync(join(out,'barrier-v2.json'),JSON.stringify({head,scope:'CI_ONLY_SIGNED_ACK_NOT_RECEIVER_LAST_BYTE',receiverAckPublicPin:ackSigner.pin,ackEvidence,localTerminalNotReceiverAck:true,clientSignerMayLie:true,sqlDoesNotVerifySignature:true,productionIAM:'NOT_VERIFIED',release:'HARD_NO_GO',issue22:'OPEN',receiverLastByte:'BLOCKED'},null,2)+'\n');
+ assert.equal(trustEvidence.length,2);const signerExit=await ackSigner.close();
+ writeFileSync(join(out,'ack-trust-boundary.json'),JSON.stringify({head,scope:'CI_ONLY_PROCESS_ISOLATED_ACK_TRUST',runtimes:trustEvidence,signerExit,release:'HARD_NO_GO',issue22:'OPEN',receiverLastByte:'BLOCKED'},null,2)+'\n');
  console.log('PASS TUR79 bounded local barrier measurement; receiver-last-byte remains BLOCKED');
-}finally{if(ownedRoute)rmSync(route,{recursive:true,force:true});rmSync(dir,{recursive:true,force:true})}
+}finally{try{if(ackSigner)await ackSigner.close()}finally{if(ownedRoute)rmSync(route,{recursive:true,force:true});rmSync(dir,{recursive:true,force:true})}}
