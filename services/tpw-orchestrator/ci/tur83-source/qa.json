@@ -1,0 +1,61 @@
+{
+  "scope": "LOCAL_STANDALONE_SYNTHETIC_PREVIEW_NOT_INTEGRATED",
+  "browser": "144.0.7559.96",
+  "html_sha256": "cd20c0dd5d3d21d331f1a03c080b619cafec06c5c6641f4338d7880ee9ec7ea4",
+  "results": [
+    {
+      "viewport": [
+        1440,
+        1000
+      ],
+      "checks": {
+        "tr_initial": true,
+        "atlas_three": true,
+        "tr_no_overflow": true,
+        "news_filter": true,
+        "article_expands": true,
+        "empty_news": true,
+        "atlas_filter": true,
+        "compare_selection": true,
+        "unknown_not_difference": true,
+        "en_switch": true,
+        "en_no_overflow": true,
+        "dp_disabled": true,
+        "keyboard_focus": true,
+        "no_js_error": true,
+        "no_remote_request": true
+      },
+      "errors": [],
+      "remote": []
+    },
+    {
+      "viewport": [
+        390,
+        844
+      ],
+      "checks": {
+        "tr_initial": true,
+        "atlas_three": true,
+        "tr_no_overflow": true,
+        "news_filter": true,
+        "article_expands": true,
+        "empty_news": true,
+        "atlas_filter": true,
+        "compare_selection": true,
+        "unknown_not_difference": true,
+        "en_switch": true,
+        "en_no_overflow": true,
+        "dp_disabled": true,
+        "keyboard_focus": true,
+        "no_js_error": true,
+        "no_remote_request": true
+      },
+      "errors": [],
+      "remote": []
+    }
+  ],
+  "pass": 30,
+  "total": 30,
+  "physical_safari": "NOT_RUN",
+  "production": "HARD_NO_GO"
+}

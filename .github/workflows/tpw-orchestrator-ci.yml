@@ -155,20 +155,25 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TOPWHIZ_EXPECTED_HEAD"
           route='apps/web/app/tpw-ci-preview'
-          test ! -e "$route"
-          mkdir -p "$route/[locale]"
+          route83='apps/web/app/tpw-ci-tur83'
+          test ! -e "$route" && test ! -e "$route83"
+          mkdir -p "$route/[locale]" "$route83/[locale]"
           server_pid=''
           cleanup() {
             if [ -n "$server_pid" ]; then kill -- "-$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
             rm -f "$route/[locale]/page.tsx"
             rmdir "$route/[locale]" "$route"
+            rm -f "$route83/[locale]/page.tsx"
+            rmdir "$route83/[locale]" "$route83"
           }
           trap cleanup EXIT
           cp apps/web/ci/tpw-preview-page.tsx "$route/[locale]/page.tsx"
+          cp apps/web/ci/tur83-preview-page.tsx "$route83/[locale]/page.tsx"
           pnpm --filter @topwhiz/web build
           setsid pnpm --filter @topwhiz/web exec next start -H 127.0.0.1 -p 3134 > "$RUNNER_TEMP/tpw34-next.log" 2>&1 &
           server_pid=$!
           if ! node services/tpw-orchestrator/ci/tur34-next-preview.mjs next "$RUNNER_TEMP/tpw34-next"; then tail -n 100 "$RUNNER_TEMP/tpw34-next.log"; exit 1; fi
+          if ! node services/tpw-orchestrator/ci/tur83-integration.mjs next "$RUNNER_TEMP/tpw83-next"; then tail -n 100 "$RUNNER_TEMP/tpw34-next.log"; exit 1; fi
           kill -- "-$server_pid" 2>/dev/null || true
           wait "$server_pid" 2>/dev/null || true
           server_pid=''
@@ -178,6 +183,7 @@ jobs:
           setsid pnpm --filter @topwhiz/web preview:workerd > "$RUNNER_TEMP/tpw34-workerd.log" 2>&1 &
           server_pid=$!
           if ! node services/tpw-orchestrator/ci/tur34-next-preview.mjs workerd "$RUNNER_TEMP/tpw34-workerd"; then tail -n 100 "$RUNNER_TEMP/tpw34-workerd.log"; exit 1; fi
+          if ! node services/tpw-orchestrator/ci/tur83-integration.mjs workerd "$RUNNER_TEMP/tpw83-workerd"; then tail -n 100 "$RUNNER_TEMP/tpw34-workerd.log"; exit 1; fi
           kill -- "-$server_pid" 2>/dev/null || true
           wait "$server_pid" 2>/dev/null || true
           server_pid=''
@@ -191,6 +197,7 @@ jobs:
           git diff HEAD -- apps/web/next-env.d.ts
           git restore --source=HEAD --staged --worktree -- apps/web/next-env.d.ts
           git diff --exit-code HEAD -- apps/web pnpm-lock.yaml
+          test ! -e "$route83"
           echo 'PASS temporary route removed and tracked source restored'
       - name: Upload TUR34 Next.js and workerd synthetic visual evidence
         uses: actions/upload-artifact@v4
@@ -203,6 +210,16 @@ jobs:
             ${{ runner.temp }}/tpw34-workerd/*.png
             ${{ runner.temp }}/tpw34-workerd/evidence.json
 
+      - name: Upload TUR83 dual-runtime synthetic UI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpw-tur83-react-integration
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tpw83-next/*.png
+            ${{ runner.temp }}/tpw83-next/integration-qa.json
+            ${{ runner.temp }}/tpw83-workerd/*.png
+            ${{ runner.temp }}/tpw83-workerd/integration-qa.json
       - name: TUR37 request-time signed D1 Next and workerd HTTP acceptance
         shell: bash
         env:
