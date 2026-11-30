@@ -10,10 +10,18 @@ export function createNewsProjectionFixture(db,makeDoc,news,keys={}){
  const ci=keys.ci??generateKeyPairSync('ed25519'),authority=keys.authority??generateKeyPairSync('ed25519'),editor=keys.editor??generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const pin=k=>k.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
  const env={TPW_DB:db,TPW_MODE:'LOCAL_DRY_RUN',TPW_RELEASE_GATE:'CLOSED',TPW_GITHUB_WRITES:'DISABLED',TPW_SYNC_CI_PUBLIC_KEY:pin(ci),TPW_SYNC_AUTHORITY_PUBLIC_KEY:pin(authority),TPW_SYNC_REPO_ID:111,TPW_SYNC_WORKFLOW_ID:222,TPW_EDITOR_PUBLIC_KEY_SPKI_B64:editor.publicKey.export({type:'spki',format:'der'}).toString('base64')};
- const signed=async(generation,previousOperation,hex,runId)=>{
+ const signed=async(generation,previousOperation,hex,runId,{continuity=false}={})=>{
   const files=new Map();
-  for(const suffix of ['a','b']){
-   const doc=await makeDoc({...news,id:'news_projection_'+hex+'_'+suffix});
+  // TUR89: explicit local fixture only; default historical fixtures are unchanged.
+  if(continuity&&(generation!==3||hex!=='c'))throw Error('TUR89_FIXTURE_SCOPE');
+  const ids=continuity?['news_projection_b_b','news_projection_c_a']:['news_projection_'+hex+'_a','news_projection_'+hex+'_b'];
+  for(const id of ids){
+   const doc=await makeDoc({...news,id});
+   if(continuity&&id==='news_projection_b_b'){
+    doc.title={tr:'Kurgusal CURRENT güncellenmiş haber',en:'Fictional CURRENT updated news'};
+    doc.summary={tr:'Bu sentetik kayıt üçüncü nesilde aynı özgün kimlikle güncellendi.',en:'This synthetic record was updated in generation three with its original identity.'};
+    doc.body={tr:'Yalnız yerel kabul için hazırlanmış üçüncü nesil sentetik haber metni; gerçek haber değildir.',en:'Generation three synthetic article text for local acceptance only; this is not real news.'};
+   }
    doc.review.signature=sign('sha256',Buffer.from(editorialApprovalBytes(doc)),{key:editor.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
    files.set('content-approved/news/'+doc.id+'.json',Buffer.from(JSON.stringify(doc,null,2)+'\n'));
   }

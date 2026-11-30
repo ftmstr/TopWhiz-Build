@@ -20,6 +20,7 @@ import {projectLocalNews} from '../src/news-projection.mjs';
 import {readTpwNextDto} from '../src/next-read-dto.mjs';
 import {interactiveRoute} from './tur48-interactive-route.mjs';
 import {testInteractive} from './tur48-interactive-browser.mjs';
+import {testNewsContinuity} from './tur89-news-continuity.mjs';
 import {launchNativeProbe} from './tur52-native-workerd.mjs';
 import {launchNativeD1} from './tur56-native-d1.mjs';
 import {runAntiRollback} from './tur59-anti-rollback.mjs';
@@ -71,6 +72,12 @@ async function signedFixture(token,options={}){
   const n2=await fixture.signed(2,r1.operationId,'b',302),r2=await projectLocalNews(n2);
   if(options.onGeneration){await options.onGeneration(n1);await options.onGeneration(n2)}
   const expectedNewsIdentity=[...n2.files].sort(([a],[b])=>a.localeCompare(b)).map(([,bytes])=>({articleId:JSON.parse(bytes.toString('utf8')).id,documentSha256:createHash('sha256').update(bytes).digest('hex')}));
+  const sourceNews=(snapshot,id)=>{
+   const bytes=snapshot.files.get('content-approved/news/'+id+'.json');assert.ok(bytes);
+   const doc=JSON.parse(bytes.toString('utf8'));assert.equal(doc.id,id);
+   return {articleId:doc.id,documentSha256:createHash('sha256').update(bytes).digest('hex'),tr:{title:doc.title.tr,summary:doc.summary.tr,body:doc.body.tr},en:{title:doc.title.en,summary:doc.summary.en,body:doc.body.en}};
+  };
+  const expectedContinuityBefore=sourceNews(n2,'news_projection_b_b');
   const legacyDto=await readTpwNextDto(combined,()=>now),versionedDto=await readTpwNextDto(combined,()=>now,'1.1');
   assert.equal(legacyDto.schemaVersion,'1.0');assert.equal(versionedDto.schemaVersion,'1.1');
   assert.deepEqual(versionedDto.stories.map(({articleId,documentSha256})=>({articleId,documentSha256})),expectedNewsIdentity);
@@ -110,13 +117,28 @@ async function signedFixture(token,options={}){
   const rev=current.result.revisionHash,saved=await db.prepare('SELECT article_json FROM tpw_device_evidence WHERE revision_hash=?').bind(rev).first();
   const originalNow=now;
   return {
-   clock:originalNow,expiry,rev,expectedNewsIdentity,operation:r2.operationId,newsPath:row.path,reads:()=>reads,diagnostics:()=>({...counts}),
+   clock:originalNow,expiry,rev,expectedNewsIdentity,expectedContinuityBefore,operation:r2.operationId,newsPath:row.path,reads:()=>reads,diagnostics:()=>({...counts}),
    prepareDeviceRevision:(id,screen,previous)=>append(id,'TR',screen,previous,{prepareOnly:true}),renderFault:bad=>{renderFault=bad},envelopeFault:bad=>{envelopeFault=bad},
    readNative:async()=>{reads++;try{const dto=await readTpwNextDto(combined,()=>now,"1.1");counts.verified++;return {schemaVersion:'TPW_NATIVE_DTO_V1',dto,fault:renderFault?'render':envelopeFault?'envelope':'none'}}catch{counts.verificationDenied++;throw Error('NATIVE_DTO_DENIED')}},
    corruptNews:async bad=>db.prepare('UPDATE tpw_news_projection_rows SET document_json=? WHERE operation_id=? AND path=?').bind(bad?'{}':row.document_json,r2.operationId,row.path).run(),
    corruptDevice:async bad=>db.prepare('UPDATE tpw_device_evidence SET article_json=? WHERE revision_hash=?').bind(bad?'{}':saved.article_json,rev).run(),
    expire:bad=>{now=bad?expiry:originalNow},
    advance:async()=>{const n=await fixture.signed(3,r2.operationId,'c',303),result=await projectLocalNews(n);if(options.onGeneration)await options.onGeneration(n);return result},
+   advanceContinuity:async()=>{
+    const n=await fixture.signed(3,r2.operationId,'c',303,{continuity:true}),result=await projectLocalNews(n);
+    if(options.onGeneration)await options.onGeneration(n);
+    assert.equal(result.generation,3);
+    const expected=sourceNews(n,expectedContinuityBefore.articleId);
+    assert.notEqual(expected.documentSha256,expectedContinuityBefore.documentSha256);
+    for(const lang of ['tr','en'])for(const field of ['title','summary','body'])assert.notEqual(expected[lang][field],expectedContinuityBefore[lang][field]);
+    const legacy=await readTpwNextDto(combined,()=>now),currentDto=await readTpwNextDto(combined,()=>now,'1.1');
+    assert.equal(legacy.generation,3);assert.equal(currentDto.schemaVersion,'1.1');assert.equal(legacy.schemaVersion,'1.0');
+    assert.deepEqual(legacy,{...currentDto,schemaVersion:'1.0',stories:currentDto.stories.map(({articleId,documentSha256,...rest})=>rest)});
+    const currentStory=currentDto.stories[0];assert.deepEqual(currentStory,{category:null,...expected});
+    assert.equal(currentDto.stories.length,2);assert.equal(currentDto.stories.some(x=>x.articleId===expectedNewsIdentity[0].articleId),false);
+    console.log('PASS TUR89 fixture generation 3 signed source parity and DTO1.0/1.1 compatibility');
+    return expected;
+   },
    revoke:async()=>{const t=await candidateDigest(grantMessage(current.article.sources[0],expiry));await applyRevocation({env,token:t,epoch:0,signature:await sign(keys[2],revokeMessage(t,0)),nowFn:()=>now})},
    close:async()=>{try{if(server.listening){server.closeAllConnections();await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()))}}finally{await platform.dispose()}}
   };
@@ -300,7 +322,11 @@ async function testRuntime(runtime,fixture,base,dir){
   await fixture.corruptDevice(true);await checked(path,503);await fixture.corruptDevice(false);await checked();
   await fixture.expire(true);await checked(path,503);await fixture.expire(false);await checked();
   if(runtime==='native-d1')await fixture.adversarial(checked,path);
-  await fixture.advance();assert.match(await checked(),/data-generation="3"/);assert.match(await checked(base+'/tpw-ci-interactive/tr?news=CURRENT'),/data-generation="3"/);await checked(base+'/tpw-ci-interactive/tr?article='+encodeURIComponent(fixture.expectedNewsIdentity[0].articleId),404);await checked(base+'/tpw-ci-interactive/tr?story=2-1',404);console.log('PASS TUR88 '+runtime+' removed identity and previous position fail closed after generation advance');
+  const continuity=await testNewsContinuity({browser,fixture,base,runtime,dir:join(dir,'interactive')});
+  const interactiveReport=join(dir,'interactive','evidence.json'),priorReport=JSON.parse(readFileSync(interactiveReport,'utf8'));
+  assert.equal(priorReport.head,sha);assert.equal(priorReport.runtime,runtime);assert.equal(priorReport.tur88.pass,49);assert.ok(!priorReport.tur89);
+  writeFileSync(interactiveReport,JSON.stringify({...priorReport,tur89:continuity},null,2)+'\n');
+  assert.match(await checked(),/data-generation="3"/);assert.match(await checked(base+'/tpw-ci-interactive/tr?news=CURRENT'),/data-generation="3"/);await checked(base+'/tpw-ci-interactive/tr?article='+encodeURIComponent(fixture.expectedNewsIdentity[0].articleId),404);await checked(base+'/tpw-ci-interactive/tr?story=2-1',404);console.log('PASS TUR88 '+runtime+' removed identity and previous position fail closed after generation advance');
   await fixture.revoke();await checked(path,503,{'if-none-match':'"old"'});await checked(base+'/tpw-ci-signed/en',503);await checked(base+'/tpw-ci-interactive/tr?news=CURRENT',503);
   assert.equal(evidence.length,8);writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,chromium:browser.version(),renderer:'REACT_STATIC_SSR',rendererBoundary:runtime==='native-d1'?'NATIVE_WORKERD_REACT_EDGE_AND_D1':runtime==='native-workerd'?'NATIVE_WORKERD_REACT_EDGE':'ISOLATED_NODE_CI_BRIDGE',rendererFaultEmpty503:true,invalidEnvelopeEmpty503:true,hydration:'NOT_REQUESTED_SCRIPT_NONE',signedD1Integration:runtime==='native-d1'?'NATIVE_D1_BINDING_WORKER_CRYPTO':runtime==='native-workerd'?'REQUEST_TIME_VERIFIED_DTO_ONLY_HOST':'REQUEST_TIME_LOCAL_CI_BRIDGE',transport:runtime==='native-d1'?'NO_DTO_HOST_BINDING':runtime==='native-workerd'?'DTO_ONLY_NAMED_MINIFLARE_BINDING':runtime==='workerd'?'NAMED_MINIFLARE_SERVICE_BINDING_CI_ONLY':'DIRECT_NODE_LOOPBACK',cspEnforcement:'BROWSER_INLINE_SCRIPT_AND_CONNECT_DENIED',noStore:true,invalidEmpty503:true,generationAdvance:true,epochRevocation:true,expiredProof:true,receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
   console.log('PASS renderer '+runtime+' React static SSR signed D1 HTTP, generation, corruption, expiry, signed epoch, empty 503, no-store, browser CSP, 8 PNG');
