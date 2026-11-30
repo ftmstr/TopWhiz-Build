@@ -13,6 +13,15 @@ export async function testNewsContinuity({browser,fixture,base,runtime,dir}){
  };
  const matches=(view,source,lang,generation)=>view.generation===generation&&view.version==='1.1'&&view.lang===lang&&view.articleId===source.articleId&&view.documentSha256===source.documentSha256&&['title','summary','body'].every(k=>view[k]===source[lang][k])&&view.articleView===source.articleId&&view.link===canonical(lang);
  const headersOk=r=>{const h=r.headers();return /no-store/.test(h['cache-control']||'')&&/noindex/.test(h['x-robots-tag']||'')&&["script-src 'none'","connect-src 'none'","form-action 'self'"].every(d=>(h['content-security-policy']||'').includes(d))};
+ // TUR89 first CI failure: aggregate clean=false with no component diagnostics.
+ // Preserve every original condition; record counts and same-origin path classes,
+ // not credentials, query strings, external host names or raw page error text.
+ const cleanliness=async(page,external,errors)=>{
+  const forbidden=await page.locator('script,img,iframe,object,embed,[style]').evaluateAll(els=>els.map(e=>({tag:e.tagName.toLowerCase(),inlineStyle:e.hasAttribute('style')})));
+  const dp=await page.locator('[data-dp-state=DISABLED]').count();
+  return {externalCount:external.length,blockedPaths:external.map(href=>{const u=new URL(href);return u.origin===base?u.pathname:'OFF_ORIGIN'}),pageErrorCount:errors.length,dialogCount:errors.filter(e=>e==='dialog').length,forbiddenCount:forbidden.length,forbidden,dp};
+ };
+ const isClean=d=>d.externalCount===0&&d.pageErrorCount===0&&d.forbiddenCount===0&&d.dp===1;
  const image=async(page,phase,layout,lang,width,height,view)=>{
   const size=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
   const file='article-continuity-'+phase+'-'+layout+'-'+lang+'.png';
@@ -33,7 +42,9 @@ export async function testNewsContinuity({browser,fixture,base,runtime,dir}){
    const old=await snapshot(page);
    const first={sourceBefore:matches(old,beforeSource,lang,2),firstRead:response.status()===200&&(await fixture.reads())-reads===1,firstHeaders:headersOk(response),firstLayout:await image(page,'before',layout,lang,width,height,old)};
    assert.ok(Object.values(first).every(Boolean),'TUR89_BEFORE '+JSON.stringify(first));
-   Object.assign(pages.at(-1),{old,href,first});
+   const beforeClean=await cleanliness(page,external,errors);
+   console.log('TUR89_CLEAN_BEFORE '+runtime+' '+layout+' '+lang+' '+JSON.stringify(beforeClean));
+   Object.assign(pages.at(-1),{old,href,first,beforeClean});
   }
   const afterSource=await fixture.advanceContinuity();
   assert.equal(afterSource.articleId,beforeSource.articleId);assert.notEqual(afterSource.documentSha256,beforeSource.documentSha256);
@@ -42,6 +53,9 @@ export async function testNewsContinuity({browser,fixture,base,runtime,dir}){
    const reads=await fixture.reads();
    // Reload the identical previously opened URL in the same browser page.
    const response=await page.reload({waitUntil:'load'}),current=await snapshot(page);
+   const secondLayout=await image(page,'after',layout,lang,width,height,current);
+   const afterClean=await cleanliness(page,external,errors);
+   console.log('TUR89_CLEAN_AFTER '+runtime+' '+layout+' '+lang+' '+JSON.stringify(afterClean));
    const checks={...first,
     sameUrl:page.url()===base+href&&current.link===href,
     secondRead:response.status()===200&&(await fixture.reads())-reads===1,
@@ -50,11 +64,11 @@ export async function testNewsContinuity({browser,fixture,base,runtime,dir}){
     sameIdentity:old.articleId===current.articleId,
     changedDigest:old.documentSha256!==current.documentSha256,
     changedText:['title','summary','body'].every(k=>old[k]!==current[k]),
-    secondLayout:await image(page,'after',layout,lang,width,height,current),
-    clean:external.length===0&&errors.length===0&&await page.locator('script,img,iframe,object,embed,[style]').count()===0&&await page.locator('[data-dp-state=DISABLED]').count()===1
+    secondLayout,
+    clean:isClean(afterClean)
    };
    assert.equal(Object.keys(checks).length,13);assert.ok(Object.values(checks).every(Boolean),'TUR89_CONTINUITY '+JSON.stringify(checks));
-   cases.push({lang,width,height,href,before:old,after:current,checks});
+   cases.push({lang,width,height,href,before:old,after:current,cleanDiagnostics:{before:p.beforeClean,after:afterClean},checks});
   }
   // The retained article moved from original position 2 to 1. The old
   // position must not resolve, whereas the current position resolves to it.
