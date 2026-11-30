@@ -2,6 +2,9 @@
  * No data reads, authority, effects, raw HTML, external URLs or client-side fallback. */
 type Variant="fixture"|"signed";
 export function knownDifference(a:string|null,b:string|null):boolean{return a!==null&&b!==null&&a!==b}
+export function comparisonState(a:string|null,b:string|null):"unknown"|"different"|"same"{
+ return a===null||b===null?"unknown":knownDifference(a,b)?"different":"same";
+}
 export function PreviewNewsCard({variant,title,summary,body,tag,read,icon}:{variant:Variant;title:string;summary:string;body:string;tag:string;read:string;icon:string}){
  const fixture=variant==="fixture";
  return <article className={fixture?"t83-card":undefined} data-tur84-card="news"><div className={fixture?"t83-news-art":"t84-news-art"} aria-hidden="true">{icon}</div>{fixture?<span className="t83-tag">{tag}</span>:<p className="kicker">{tag}</p>}<h3>{title}</h3><p>{summary}</p><details><summary>{read}</summary><p>{body}</p></details></article>

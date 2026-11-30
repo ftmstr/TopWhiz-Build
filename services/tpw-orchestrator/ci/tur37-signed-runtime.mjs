@@ -134,7 +134,10 @@ const {renderSignedDocument,renderInteractiveDocument,parseView,viewKey}=await (
    assert.equal((result.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
    const target=join(rendererDir,name+'.mjs');writeFileSync(target,result.outputText,{flag:'wx'});return import(pathToFileURL(target).href)
   };
-  await compile('tur84-presentation','.tsx');
+  const presentation=await compile('tur84-presentation','.tsx');
+  const classificationCases=[['6.7','6.7','same'],['6.7','6.1','different'],[null,null,'unknown'],[null,'6.7','unknown'],['6.7',null,'unknown']];
+  for(const [a,b,want] of classificationCases)assert.equal(presentation.comparisonState(a,b),want,'TUR86_CLASSIFICATION');
+  console.log('PASS TUR86 pure comparison classification 5/5 (separate from browser checks)');
   const view=await compile('tpw-interactive-view','.ts'),interactiveDoc=await compile('tpw-interactive-document','.tsx');
   assert.equal(typeof interactiveDoc.renderInteractiveDocument,'function');
   console.log('PASS TUR46 isolated Node React renderer loaded');return {...view,...interactiveDoc,renderSignedDocument:mod.renderSignedDocument};

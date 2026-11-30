@@ -3,7 +3,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 export async function testInteractive({browser,fixture,base,runtime,dir,sha,token}){
- mkdirSync(dir,{recursive:true});const evidence=[],tur84=[],tur85=[],detailEvidence=[],detailRequests=[],path=base+'/tpw-ci-interactive/tr';
+ mkdirSync(dir,{recursive:true});const evidence=[],tur84=[],tur85=[],detailEvidence=[],detailRequests=[],tur86=[],compareEvidence=[],path=base+'/tpw-ci-interactive/tr';
  const checked=async (query,status=200)=>{
   const r=await fetch(path+query,{cache:'no-store',headers:{Authorization:'Bearer client-controlled','X-TPW-CI-View':'left=client-controlled'}});
   assert.equal(r.status,status);assert.match(r.headers.get('cache-control')||'',/no-store/);assert.match(r.headers.get('x-robots-tag')||'',/noindex/);
@@ -108,6 +108,35 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
    n=await navRead(page.locator('#detail-add'));checks85.compare=n.status===200&&n.reads===1&&await page.locator('#pick-right').inputValue()===id&&await page.locator('#pick-left').inputValue()!==id&&await page.locator('#compare tbody tr').count()===7;
    checks85.clean=external.length===0&&errors.length===0;
    assert.equal(Object.keys(checks85).length,12);assert.ok(Object.values(checks85).every(Boolean),'TUR85_DETAIL '+JSON.stringify(checks85));tur85.push({lang,width,height,variant:id,checks:checks85});
+   // TUR86: compare a distinct ordered pair, verify summary against actual signed fields,
+   // and reopen a canonical same-origin link with a fresh read.
+   await page.goto(url);await page.locator('#q-news').fill('CURRENT');await page.locator('#q-phone').fill('TR');
+   await page.locator('#pick-left').selectOption(right);await page.locator('#pick-right').selectOption(left);
+   await submit();
+   const checks86={};
+   const panel86=page.locator('#compare');
+   const selection=await panel86.locator('[data-compare-variant]').evaluateAll(els=>els.map(e=>({id:e.getAttribute('data-compare-variant'),coverage:Number(e.querySelector('meter').getAttribute('value'))})));
+   checks86.orderedVariants=selection.length===2&&selection[0].id===right&&selection[1].id===left;
+   checks86.coverage=selection.every(p=>p.coverage===1);
+   const allRows=await panel86.locator('tbody tr').evaluateAll(els=>els.map(e=>({field:e.getAttribute('data-field'),group:e.getAttribute('data-field-group'),state:e.getAttribute('data-compare-state'),diff:e.getAttribute('data-known-difference'),cells:Array.from(e.querySelectorAll('td')).map(td=>({unknown:td.getAttribute('data-unknown'),text:td.textContent}))})));
+   checks86.fields=allRows.map(x=>x.field).join(',')==='screen,chip,ram,storage,battery,weight,network';
+   checks86.groups=allRows.map(x=>x.group).join(',')==='display,compute,compute,compute,power,body,connectivity';
+   checks86.classification=allRows.length===7&&allRows.every(x=>{const [a,b]=x.cells;const want=a.unknown==='true'||b.unknown==='true'?'unknown':a.text===b.text?'same':'different';return x.state===want&&x.diff===String(want==='different')});
+   const summary86=async()=>Object.fromEntries(await panel86.locator('[data-compare-summary]').evaluateAll(els=>els.map(e=>[e.getAttribute('data-compare-summary'),Number(e.getAttribute('data-count'))])));
+   const summary=await summary86();checks86.summary=summary.same===0&&summary.different===1&&summary.unknown===6;
+   const href=await page.locator('#compare-share').getAttribute('href'),canonical=new URL(href,base);
+   checks86.canonical=canonical.origin===base&&canonical.pathname==='/tpw-ci-interactive/'+lang&&canonical.hash==='#compare'&&canonical.searchParams.toString()===new URLSearchParams({left:right,right:left,diff:'0'}).toString();
+   n=await navRead(page.locator('#compare-share'));checks86.freshReplay=n.status===200&&n.reads===1&&await page.locator('#pick-left').inputValue()===right&&await page.locator('#pick-right').inputValue()===left&&await page.locator('#q-news').inputValue()===''&&await page.locator('#q-phone').inputValue()===''&&await panel86.locator('tbody tr').count()===7;
+   const size86=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+   checks86.layout=size86.scroll<=size86.viewport+1;
+   const file86='compare-'+layout+'-'+lang+'.png';await panel86.screenshot({path:join(dir,file86),animations:'disabled'});const bytes86=readFileSync(join(dir,file86));compareEvidence.push({file:file86,bytes:bytes86.length,sha256:createHash('sha256').update(bytes86).digest('hex'),lang,width,height,scope:'COMPARE_SECTION',layout:size86});
+   await page.locator('input[name=diff]').check();await submit();
+   checks86.filter=await panel86.locator('tbody tr').count()===1&&await panel86.locator('tbody tr[data-compare-state=different]').count()===1&&JSON.stringify(await summary86())===JSON.stringify(summary);
+   const filteredHref=await page.locator('#compare-share').getAttribute('href');
+   n=await navRead(page.locator('#compare-share'));checks86.filteredShare=new URL(filteredHref,base).searchParams.toString()===new URLSearchParams({left:right,right:left,diff:'1'}).toString()&&n.status===200&&n.reads===1&&await page.locator('input[name=diff]').isChecked()&&await panel86.locator('tbody tr').count()===1;
+   checks86.clean=external.length===0&&errors.length===0&&await page.locator('script,img,iframe,object,embed,[style]').count()===0;
+   assert.equal(Object.keys(checks86).length,12);assert.ok(Object.values(checks86).every(Boolean),'TUR86_COMPARISON '+JSON.stringify(checks86));tur86.push({lang,width,height,checks:checks86});
+
 
   }finally{await page.close()}
  }
@@ -126,6 +155,7 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  await fixture.expire(true);await checked('?phone=TR',503);await fixture.expire(false);await checked('?phone=TR');
  const lastId=tur85.at(-1).variant;await fixture.expire(true);try{await checked('?device='+lastId,503);detailRequests.push({name:'expired',status:503,pass:true})}finally{await fixture.expire(false)}await checked('?device='+lastId);
  assert.equal(tur85.length,4);assert.equal(detailEvidence.length,4);assert.equal(detailRequests.length,5);const pass85=tur85.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0)+detailRequests.filter(x=>x.pass).length;assert.equal(pass85,53);console.log('PASS TUR85 '+runtime+' verified device detail 53/53; 4 new PNG');
- assert.equal(evidence.length,8);assert.equal(tur84.length,4);const tur84Pass=tur84.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(tur84Pass,40);console.log('PASS TUR84 '+runtime+' shared signed presentation 40/40; existing 8 PNG');writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,tur84:{pass:tur84Pass,total:40,source:'REQUEST_TIME_VERIFIED_SYNTHETIC_D1',cases:tur84},tur85:{pass:pass85,total:53,cases:tur85,requests:detailRequests,images:detailEvidence},chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+ assert.equal(tur86.length,4);assert.equal(compareEvidence.length,4);const pass86=tur86.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(pass86,48);console.log("PASS TUR86 "+runtime+" comparison center 48/48; 4 new section PNG");
+ assert.equal(evidence.length,8);assert.equal(tur84.length,4);const tur84Pass=tur84.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(tur84Pass,40);console.log('PASS TUR84 '+runtime+' shared signed presentation 40/40; existing 8 PNG');writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,tur84:{pass:tur84Pass,total:40,source:'REQUEST_TIME_VERIFIED_SYNTHETIC_D1',cases:tur84},tur85:{pass:pass85,total:53,cases:tur85,requests:detailRequests,images:detailEvidence},tur86:{pass:pass86,total:48,cases:tur86,images:compareEvidence},chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
  console.log('PASS TUR48 '+runtime+' interactive signed GET, bounded query, search, variant pair, known difference, XSS, native form CSP, fault recovery, 8 PNG');
 }
