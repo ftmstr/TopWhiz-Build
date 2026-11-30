@@ -25,7 +25,10 @@ export async function testNewsContinuity({browser,fixture,base,runtime,dir}){
  const image=async(page,phase,layout,lang,width,height,view)=>{
   const size=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
   const file='article-continuity-'+phase+'-'+layout+'-'+lang+'.png';
-  await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:join(dir,file),fullPage:true,animations:'disabled'});
+  await page.evaluate(()=>scrollTo(0,0));
+  // Playwright's default caret hiding can leave an empty inline style on a checkbox.
+  // Keep the original strict [style] acceptance; do not mutate or exempt DOM nodes.
+  await page.screenshot({path:join(dir,file),fullPage:true,animations:'disabled',caret:'initial'});
   const bytes=readFileSync(join(dir,file));images.push({file,phase,lang,width,height,generation:view.generation,articleId:view.articleId,documentSha256:view.documentSha256,layout:size,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});
   return size.scroll<=size.viewport+1;
  };
@@ -44,6 +47,7 @@ export async function testNewsContinuity({browser,fixture,base,runtime,dir}){
    assert.ok(Object.values(first).every(Boolean),'TUR89_BEFORE '+JSON.stringify(first));
    const beforeClean=await cleanliness(page,external,errors);
    console.log('TUR89_CLEAN_BEFORE '+runtime+' '+layout+' '+lang+' '+JSON.stringify(beforeClean));
+   assert.ok(isClean(beforeClean),'TUR89_BEFORE_CLEAN '+JSON.stringify(beforeClean));
    Object.assign(pages.at(-1),{old,href,first,beforeClean});
   }
   const afterSource=await fixture.advanceContinuity();
