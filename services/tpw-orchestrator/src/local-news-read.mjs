@@ -4,7 +4,7 @@ import {publicationGate,safeApprovedPath} from './policy.mjs';
 import {verifyEditorialApproval} from './editorial-proof.mjs';
 const HASH=/^[a-f0-9]{64}$/,SHA=/^[a-f0-9]{40}$/;
 const digest=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
-export async function loadLocalNewsView(env){
+export async function loadLocalNewsView(env,{includeIdentity=false}={}){
  if(env.TPW_MODE!=='LOCAL_DRY_RUN'||env.TPW_RELEASE_GATE!=='CLOSED'||env.TPW_GITHUB_WRITES!=='DISABLED')throw Error('VIEW_LOCAL_ONLY');
  // One statement, including receipt metadata, prevents torn reads across generations.
  const {results:rows,success}=await env.TPW_DB.prepare('SELECT h.generation,h.operation_id,o.generation AS receipt_generation,o.commit_sha,o.run_id,o.manifest_hash,o.evidence_hash,o.record_count,r.path,r.sha256,r.document_json FROM tpw_news_projection_head h LEFT JOIN tpw_news_projection_ops o ON o.operation_id=h.operation_id LEFT JOIN tpw_news_projection_rows r ON r.operation_id=h.operation_id WHERE h.singleton=1 ORDER BY r.path').all();
@@ -20,7 +20,7 @@ export async function loadLocalNewsView(env){
   if(row.document_json!==JSON.stringify(d,null,2)+'\n'||d.kind!=='news'||!publicationGate(d,{releaseGate:'OPEN'}).ok||safeApprovedPath(d)!==row.path||d.sources.some(s=>s.rights!=='LINK_ONLY'||!/^(?:[a-z0-9-]+\.)*example\.(?:org|net|com)$/.test(new URL(s.url).hostname)))throw Error('VIEW_CONTENT');
   await verifyEditorialApproval(d,env.TPW_EDITOR_PUBLIC_KEY_SPKI_B64);
   entries.push({path:row.path,sha256:row.sha256,bytes:bytes.length});
-  stories.push({tr:[d.title.tr,d.summary.tr,d.body.tr],en:[d.title.en,d.summary.en,d.body.en]});
+  stories.push({tr:[d.title.tr,d.summary.tr,d.body.tr],en:[d.title.en,d.summary.en,d.body.en],...(includeIdentity?{articleId:d.id,documentSha256:row.sha256}:{})});
  }
  const repository='ftmstr/TopWhiz-Content-Private',branch='content-approved-pilot';
  const manifestHash=await canonicalHash({version:1,repository,branch,commit:first.commit_sha,runId:first.run_id,entries});

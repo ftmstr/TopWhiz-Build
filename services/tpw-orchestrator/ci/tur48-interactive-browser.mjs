@@ -3,7 +3,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 export async function testInteractive({browser,fixture,base,runtime,dir,sha,token}){
- mkdirSync(dir,{recursive:true});const evidence=[],tur84=[],tur85=[],detailEvidence=[],detailRequests=[],tur86=[],compareEvidence=[],tur87=[],newsEvidence=[],newsRequests=[],path=base+'/tpw-ci-interactive/tr';
+ mkdirSync(dir,{recursive:true});const evidence=[],tur84=[],tur85=[],detailEvidence=[],detailRequests=[],tur86=[],compareEvidence=[],tur87=[],newsEvidence=[],newsRequests=[],tur88=[],identityEvidence=[],identityRequests=[],path=base+'/tpw-ci-interactive/tr';
  const checked=async (query,status=200)=>{
   const r=await fetch(path+query,{cache:'no-store',headers:{Authorization:'Bearer client-controlled','X-TPW-CI-View':'left=client-controlled'}});
   assert.equal(r.status,status);assert.match(r.headers.get('cache-control')||'',/no-store/);assert.match(r.headers.get('x-robots-tag')||'',/noindex/);
@@ -43,6 +43,8 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  for(const [name,query,status,reads] of badDevice){const before=await fixture.reads();await checked(query,status);assert.equal((await fixture.reads())-before,reads);detailRequests.push({name,status,reads,pass:true})}
  const invalidStory=[['malformed','?story=invalid',400,0],['empty','?story=',400,0],['zero','?story=2-0',400,0],['duplicate','?story=2-1&story=2-2',400,0],['mixed','?story=2-1&device='+('a'.repeat(64)),400,0],['stale-generation','?story=1-1',404,1],['missing-position','?story=2-30',404,1]];
  for(const [name,query,status,reads] of invalidStory){const before=await fixture.reads();await checked(query,status);assert.equal((await fixture.reads())-before,reads);newsRequests.push({name,status,reads,pass:true})}
+ const invalidIdentity=[['malformed','?article=bad',400,0],['duplicate','?article=news_missing_1&article=news_missing_2',400,0],['mixed','?article=news_missing_1&story=2-1',400,0],['missing','?article=news_missing_1',404,1]];
+ for(const [name,query,status,reads] of invalidIdentity){const before=await fixture.reads();await checked(query,status);assert.equal((await fixture.reads())-before,reads);identityRequests.push({name,status,reads,pass:true})}
  const baseline=await fetch(base+'/tpw-ci-signed/tr');assert.match(baseline.headers.get('content-security-policy')||'',/form-action 'none'/);assert.doesNotMatch(await baseline.text(),/data-interactive/);
  for(const [layout,width,height] of [['desktop',1920,1080],['mobile',390,844]])for(const lang of ['tr','en']){
   const page=await browser.newPage({viewport:{width,height},isMobile:layout==='mobile',hasTouch:layout==='mobile'}),external=[],errors=[];
@@ -164,6 +166,28 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
    n=await navRead(page.locator('#story-back'));checks87.searchReset=n.status===200&&n.reads===1&&await page.locator('#q-news').inputValue()==='';
    checks87.clean=external.length===0&&errors.length===0&&await page.locator('script,img,iframe,object,embed,[style]').count()===0;
    assert.equal(Object.keys(checks87).length,14);assert.ok(Object.values(checks87).every(Boolean),'TUR87_NEWS '+JSON.stringify(checks87));tur87.push({lang,width,height,position,checks:checks87});
+   // TUR88: compare identity and byte digest against independently signed fixture bytes.
+   await page.goto(url);
+   const expected88=fixture.expectedNewsIdentity[1];
+   n=await navRead(page.locator('[data-story-link="2-2"]'));assert.equal(n.status,200);
+   const checks88={};
+   checks88.version=await page.locator('[data-dto-version="1.1"]').count()===1;
+   checks88.identity=await page.locator('#article-id').innerText()===expected88.articleId;
+   checks88.digest=await page.locator('#article-document-digest').innerText()===expected88.documentSha256;
+   const legacyTitle=await page.locator('#story-title').innerText(),legacyBody=await page.locator('#story-body').textContent();
+   const href88=new URL(await page.locator('#article-share').getAttribute('href'),base);
+   checks88.link=href88.origin===base&&href88.pathname==='/tpw-ci-interactive/'+lang&&href88.searchParams.toString()===new URLSearchParams({article:expected88.articleId}).toString()&&!href88.hash;
+   n=await navRead(page.locator('#article-share'));checks88.fresh=n.status===200&&n.reads===1;
+   checks88.articleView=await page.locator('[data-article-view]').getAttribute('data-article-view')===expected88.articleId&&await page.locator('[data-story-position]').count()===0&&await page.locator('#story-title').innerText()===legacyTitle&&await page.locator('#story-body').textContent()===legacyBody;
+   const size88=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+   checks88.layout=size88.scroll<=size88.viewport+1;
+   const file88='article-identity-'+layout+'-'+lang+'.png';await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:join(dir,file88),fullPage:true,animations:'disabled'});const bytes88=readFileSync(join(dir,file88));identityEvidence.push({file:file88,bytes:bytes88.length,sha256:createHash('sha256').update(bytes88).digest('hex'),lang,width,height,articleId:expected88.articleId,documentSha256:expected88.documentSha256,layout:size88});
+   n=await navRead(page.locator('a[hreflang="'+otherLang+'"]'));checks88.locale=n.status===200&&n.reads===1&&await page.locator('html').getAttribute('lang')===otherLang&&await page.locator('#article-id').innerText()===expected88.articleId&&await page.locator('#article-document-digest').innerText()===expected88.documentSha256;
+   checks88.provenance=await page.locator('[data-tur88-identity=SIGNED_SOURCE]').count()===1&&await page.locator('[data-metadata-absent=true]').count()===1&&await page.locator('[data-dp-state=DISABLED]').count()===1;
+   n=await navRead(page.locator('#story-back'));checks88.back=n.status===200&&n.reads===1&&await page.locator('#news article').count()===2&&await page.locator('[data-article-view]').count()===0;
+   checks88.clean=external.length===0&&errors.length===0&&await page.locator('script,img,iframe,object,embed,[style]').count()===0;
+   assert.equal(Object.keys(checks88).length,11);assert.ok(Object.values(checks88).every(Boolean),'TUR88_ARTICLE '+JSON.stringify(checks88));tur88.push({lang,width,height,articleId:expected88.articleId,documentSha256:expected88.documentSha256,checks:checks88});
+
 
 
 
@@ -185,8 +209,10 @@ export async function testInteractive({browser,fixture,base,runtime,dir,sha,toke
  const lastId=tur85.at(-1).variant;await fixture.expire(true);try{await checked('?device='+lastId,503);detailRequests.push({name:'expired',status:503,pass:true})}finally{await fixture.expire(false)}await checked('?device='+lastId);
  assert.equal(tur85.length,4);assert.equal(detailEvidence.length,4);assert.equal(detailRequests.length,5);const pass85=tur85.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0)+detailRequests.filter(x=>x.pass).length;assert.equal(pass85,53);console.log('PASS TUR85 '+runtime+' verified device detail 53/53; 4 new PNG');
  await fixture.expire(true);try{await checked('?story=2-2',503);newsRequests.push({name:'expired',status:503,pass:true})}finally{await fixture.expire(false)}await checked('?story=2-2');
+ const articleQuery='?article='+encodeURIComponent(fixture.expectedNewsIdentity[1].articleId);await fixture.expire(true);try{await checked(articleQuery,503);identityRequests.push({name:'expired',status:503,pass:true})}finally{await fixture.expire(false)}await checked(articleQuery);
+ assert.equal(tur88.length,4);assert.equal(identityEvidence.length,4);assert.equal(identityRequests.length,5);const pass88=tur88.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0)+identityRequests.filter(x=>x.pass).length;assert.equal(pass88,49);console.log("PASS TUR88 "+runtime+" signed source identity 49/49; 4 new PNG");
  assert.equal(tur87.length,4);assert.equal(newsEvidence.length,4);assert.equal(newsRequests.length,8);const pass87=tur87.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0)+newsRequests.filter(x=>x.pass).length;assert.equal(pass87,64);console.log("PASS TUR87 "+runtime+" generation-scoped news detail 64/64; 4 new PNG");
  assert.equal(tur86.length,4);assert.equal(compareEvidence.length,4);const pass86=tur86.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(pass86,48);console.log("PASS TUR86 "+runtime+" comparison center 48/48; 4 new section PNG");
- assert.equal(evidence.length,8);assert.equal(tur84.length,4);const tur84Pass=tur84.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(tur84Pass,40);console.log('PASS TUR84 '+runtime+' shared signed presentation 40/40; existing 8 PNG');writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,tur84:{pass:tur84Pass,total:40,source:'REQUEST_TIME_VERIFIED_SYNTHETIC_D1',cases:tur84},tur85:{pass:pass85,total:53,cases:tur85,requests:detailRequests,images:detailEvidence},tur86:{pass:pass86,total:48,cases:tur86,images:compareEvidence},tur87:{pass:pass87,total:64,cases:tur87,requests:newsRequests,images:newsEvidence,identity:"GENERATION_SCOPED_POSITION_NOT_ARTICLE_ID"},chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
+ assert.equal(evidence.length,8);assert.equal(tur84.length,4);const tur84Pass=tur84.reduce((n,x)=>n+Object.values(x.checks).filter(Boolean).length,0);assert.equal(tur84Pass,40);console.log('PASS TUR84 '+runtime+' shared signed presentation 40/40; existing 8 PNG');writeFileSync(join(dir,'evidence.json'),JSON.stringify({head:sha,runtime,tur84:{pass:tur84Pass,total:40,source:'REQUEST_TIME_VERIFIED_SYNTHETIC_D1',cases:tur84},tur85:{pass:pass85,total:53,cases:tur85,requests:detailRequests,images:detailEvidence},tur86:{pass:pass86,total:48,cases:tur86,images:compareEvidence},tur87:{pass:pass87,total:64,cases:tur87,requests:newsRequests,images:newsEvidence,identity:"GENERATION_SCOPED_POSITION_NOT_ARTICLE_ID"},tur88:{pass:pass88,total:49,cases:tur88,requests:identityRequests,images:identityEvidence,schemaVersion:"1.1",identity:"ORIGINAL_SIGNED_DOCUMENT_ID",revision:"VERIFIED_DOCUMENT_BYTES_SHA256_NOT_REVISION_CHAIN"},chromium:browser.version(),renderer:'REACT_STATIC_SSR',interaction:'SERVER_GET_ONLY',cspEnforcement:'BROWSER_SCRIPT_CONNECT_EXTERNAL_FORM_DENIED',hydration:'NOT_RUN',receiverLastByte:'NOT_VERIFIED',evidence},null,2)+'\n');
  console.log('PASS TUR48 '+runtime+' interactive signed GET, bounded query, search, variant pair, known difference, XSS, native form CSP, fault recovery, 8 PNG');
 }

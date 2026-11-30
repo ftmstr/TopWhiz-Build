@@ -7,11 +7,11 @@ async function fence(db){
  if(!q.success||!Array.isArray(q.results)||q.results.length<3||q.results.length>32||q.results.filter(x=>x.kind==='news').length!==1||q.results.filter(x=>x.kind==='epoch').length!==1)throw Error('UNIFIED_FENCE');
  return JSON.stringify(q.results);
 }
-export async function loadUnifiedView(env,nowFn=Date.now){
+export async function loadUnifiedView(env,nowFn=Date.now,{includeNewsIdentity=false}={}){
  if(!local(env))throw Error('UNIFIED_LOCAL_ONLY');
  const pins={...env};
  const before=await fence(pins.TPW_DB);
- const news=await loadLocalNewsView(pins);
+ const news=await loadLocalNewsView(pins,{includeIdentity:includeNewsIdentity});
  const {validUntil,...devices}=await loadLocalDeviceView(pins,nowFn);
  const after=await fence(pins.TPW_DB),now=nowFn();
  if(before!==after||!Number.isSafeInteger(now)||!Number.isSafeInteger(validUntil)||now>=validUntil)throw Error('UNIFIED_CHANGED');

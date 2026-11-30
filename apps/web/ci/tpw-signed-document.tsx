@@ -6,7 +6,7 @@ import {renderToStaticMarkup} from "react-dom/server";
 const fields=["screen","chip","ram","storage","battery","weight","network"] as const;
 type Locale="tr"|"en";
 type Text={title:string;summary:string;body:string};
-type Dto={schemaVersion:"1.0";mode:"LOCAL_SYNTHETIC_SIGNED";publication:"HARD_NO_GO";dragonPoint:"DISABLED";generation:number;categoryFiltering:false;stories:{category:null;tr:Text;en:Text}[];phones:{variantId:string;label:string;specifications:Record<typeof fields[number],string|null>}[]};
+type Dto={schemaVersion:"1.0"|"1.1";mode:"LOCAL_SYNTHETIC_SIGNED";publication:"HARD_NO_GO";dragonPoint:"DISABLED";generation:number;categoryFiltering:false;stories:{category:null;tr:Text;en:Text;articleId?:string;documentSha256?:string}[];phones:{variantId:string;label:string;specifications:Record<typeof fields[number],string|null>}[]};
 
 const strings={
  tr:{notice:"İMZALI SENTETİK D1 · CANLI YAYIN KAPALI",hero:"Teknolojiyi keşfet. Bilinçli karşılaştır.",intro:"Her istekte doğrulanan yerel sentetik haberler ve teknik cihaz verileri.",news:"Haberler",phones:"Telefon atlası",compare:"Karşılaştırma",category:"İmzalı şemada kategori yok; sınıflandırma yapılmadı.",unknown:"Bilinmiyor",known:"bilinen teknik alan",details:"Devamını oku",theme:"Açık tema",menu:"Menü",gen:"Doğrulanan nesil",lock:"Puanlar kullanılamıyor",coverage:"Teknik veri kapsamı performans puanı değildir.",foot:"Yalnız yerel CI · gerçek yayın, fiyat ve medya yok.",names:["Ekran","İşlemci","RAM","Depolama","Batarya","Ağırlık","Ağ bağlantısı"]},

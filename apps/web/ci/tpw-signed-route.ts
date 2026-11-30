@@ -6,15 +6,16 @@ const bridge="http://127.0.0.1:3135/read";
 const fields=["screen","chip","ram","storage","battery","weight","network"] as const;
 type Locale="tr"|"en";
 type Text={title:string;summary:string;body:string};
-type Dto={schemaVersion:"1.0";mode:"LOCAL_SYNTHETIC_SIGNED";publication:"HARD_NO_GO";dragonPoint:"DISABLED";generation:number;categoryFiltering:false;stories:{category:null;tr:Text;en:Text}[];phones:{variantId:string;label:string;specifications:Record<typeof fields[number],string|null>}[]};
+type Dto={schemaVersion:"1.0"|"1.1";mode:"LOCAL_SYNTHETIC_SIGNED";publication:"HARD_NO_GO";dragonPoint:"DISABLED";generation:number;categoryFiltering:false;stories:{category:null;tr:Text;en:Text;articleId?:string;documentSha256?:string}[];phones:{variantId:string;label:string;specifications:Record<typeof fields[number],string|null>}[]};
 const headers={"Cache-Control":"private, no-store, max-age=0, must-revalidate","CDN-Cache-Control":"no-store","Cloudflare-CDN-Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow, noarchive","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'none'; style-src 'self'; img-src 'none'; media-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
 const keys=(v:unknown,k:readonly string[])=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join("|")===[...k].sort().join("|");
 const text=(v:unknown,max=60000)=>typeof v==="string"&&v.length>0&&v.length<=max;
 function validate(value:unknown):Dto{
  const d=value as Dto;
- if(!keys(d,["schemaVersion","mode","publication","dragonPoint","generation","categoryFiltering","stories","phones"])||d.schemaVersion!=="1.0"||d.mode!=="LOCAL_SYNTHETIC_SIGNED"||d.publication!=="HARD_NO_GO"||d.dragonPoint!=="DISABLED"||d.categoryFiltering!==false||!Number.isSafeInteger(d.generation)||d.generation<1||!Array.isArray(d.stories)||!d.stories.length||d.stories.length>30||!Array.isArray(d.phones)||!d.phones.length||d.phones.length>30)throw Error("DTO");
+ if(!keys(d,["schemaVersion","mode","publication","dragonPoint","generation","categoryFiltering","stories","phones"])||(d.schemaVersion!=="1.0"&&d.schemaVersion!=="1.1")||d.mode!=="LOCAL_SYNTHETIC_SIGNED"||d.publication!=="HARD_NO_GO"||d.dragonPoint!=="DISABLED"||d.categoryFiltering!==false||!Number.isSafeInteger(d.generation)||d.generation<1||!Array.isArray(d.stories)||!d.stories.length||d.stories.length>30||!Array.isArray(d.phones)||!d.phones.length||d.phones.length>30)throw Error("DTO");
  const ids=new Set<string>();
- for(const s of d.stories){if(!keys(s,["category","tr","en"])||s.category!==null)throw Error("STORY");for(const lang of ["tr","en"] as const){const t=s[lang];if(!keys(t,["title","summary","body"])||![t.title,t.summary,t.body].every(x=>text(x)))throw Error("TEXT")}}
+ const articleIds=new Set<string>();
+ for(const s of d.stories){if(!keys(s,d.schemaVersion==="1.1"?["category","tr","en","articleId","documentSha256"]:["category","tr","en"])||s.category!==null)throw Error("STORY");if(d.schemaVersion==="1.1"){if(typeof s.articleId!=="string"||!/^news_[a-z0-9][a-z0-9_-]{5,90}$/.test(s.articleId)||articleIds.has(s.articleId)||typeof s.documentSha256!=="string"||!/^[a-f0-9]{64}$/.test(s.documentSha256))throw Error("STORY");articleIds.add(s.articleId)}for(const lang of ["tr","en"] as const){const t=s[lang];if(!keys(t,["title","summary","body"])||![t.title,t.summary,t.body].every(x=>text(x)))throw Error("TEXT")}}
  for(const p of d.phones){if(!keys(p,["variantId","label","specifications"])||typeof p.variantId!=="string"||!/^[a-f0-9]{64}$/.test(p.variantId)||ids.has(p.variantId)||!text(p.label,1024)||!keys(p.specifications,fields)||fields.some(k=>p.specifications[k]!==null&&!text(p.specifications[k],1024)))throw Error("PHONE");ids.add(p.variantId)}
  return d;
 }
