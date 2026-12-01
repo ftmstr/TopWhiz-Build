@@ -35,10 +35,10 @@ async function match(env,c){
  await verify(k,generationMessage(s.generation,s.previous_op,s.commit_sha,s.manifest_hash,s.operation,s.evidence_hash),c.generationSignature);
  return s;
 }
-export async function readGuardedDto(env,nowFn){
+export async function readGuardedDto(env,nowFn,version='1.0'){
  const a=await checkpoint(env),before=await match(env,a);
  const rootBefore=env.TPW_CI_ROOT_REQUIRED==='1'?await readRootFence(env,a):null;
- const dto=await readTpwNextDto(env,nowFn);
+ const dto=await readTpwNextDto(env,nowFn,version);
  const b=await checkpoint(env),after=await match(env,b);
  const rootAfter=env.TPW_CI_ROOT_REQUIRED==='1'?await readRootFence(env,b):null;
  if(rootBefore!==rootAfter)throw Error('ROOT_CHANGED');

@@ -78,7 +78,7 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
    const start=s.indexOf('async function read('),end=s.indexOf('\nconst css=',start);assert.ok(start>=0&&end>start);
    const render=interactive?'renderInteractiveDocument(dto,lang,view)':'renderSignedDocument(dto,lang)';
    const schema=interactive?'TPW_SIGNED_INTERACTIVE_V1':'TPW_SIGNED_RENDER_V1';
-   const replacement='async function read('+(interactive?'view:View':'')+'):Promise<{dto:Dto;documents:Record<Locale,string>}>{\nconst e=nativeEnv as any;const dto=validate(await readGuardedDto(e,()=>e.TPW_CI_CLOCK));const documents={} as Record<Locale,string>;for(const lang of ["tr","en"] as const)documents[lang]='+render+';'+(interactive?'const key=viewKey(view);':'')+'return validateRendered({schemaVersion:"'+schema+'",dto,documents'+(interactive?',view:key':'')+'}'+(interactive?',key':'')+');\n}\n';
+   const replacement='async function read('+(interactive?'view:View':'')+'):Promise<{dto:Dto;documents:Record<Locale,string>}>{\nconst e=nativeEnv as any;const dto=validate(await readGuardedDto(e,()=>e.TPW_CI_CLOCK,'+(interactive?'view.metadata?"1.2":"1.1"':'"1.0"')+'));const documents={} as Record<Locale,string>;for(const lang of ["tr","en"] as const)documents[lang]='+render+';'+(interactive?'const key=viewKey(view);':'')+'return validateRendered({schemaVersion:"'+schema+'",dto,documents'+(interactive?',view:key':'')+'}'+(interactive?',key':'')+');\n}\n';
    return s.slice(0,start)+replacement+s.slice(end);
   };
   writeFileSync(join(tmp,'signed.ts'),route(source,false));writeFileSync(join(tmp,'interactive.ts'),route(interactiveRoute(source),true));
@@ -127,7 +127,7 @@ export async function runAntiRollback({root,source,token,require,dir,sha,signedF
    try{
     page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>{errors.push('dialog');void d.dismiss()});
     await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin!==base){external.push(u.origin);return r.abort()}return r.continue()});
-    const response=await page.goto(base+'/tpw-ci-'+routeName+'/'+lang);assert.equal(response.status(),200);assert.equal(await page.locator('html').getAttribute('lang'),lang);assert.equal(await page.locator('[data-generation]').getAttribute('data-generation'),'2');assert.equal(await page.locator('[data-dp-state=DISABLED]').count(),1);
+    const response=await page.goto(base+'/tpw-ci-'+routeName+'/'+lang);assert.equal(response.status(),200);assert.equal(await page.locator('html').getAttribute('lang'),lang);assert.equal(await page.locator('[data-generation]').getAttribute('data-generation'),'2');if(routeName==='interactive')assert.equal(await page.locator('[data-dto-version]').getAttribute('data-dto-version'),'1.1');assert.equal(await page.locator('[data-dp-state=DISABLED]').count(),1);
     for(const theme of ['dark','light']){if(theme==='light')await page.locator('#theme').check();const layout=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert.ok(layout.scroll<=layout.viewport+1);const file=routeName+'-'+viewport+'-'+lang+'-'+theme+'.png';await page.screenshot({path:join(dir,file),fullPage:true,animations:'disabled'});const bytes=readFileSync(join(dir,file));assert.deepEqual(external,[]);assert.deepEqual(errors,[]);visuals.push({file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),width,height,lang,theme,route:routeName,externalRequests:0,pageErrors:0})}
    }finally{await page.close()}
   }
