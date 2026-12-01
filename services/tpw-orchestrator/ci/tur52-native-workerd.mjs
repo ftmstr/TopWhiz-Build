@@ -22,7 +22,7 @@ export async function launchNativeProbe({root,source,fixture,token,require,dir,s
    s='import {env as nativeEnv} from "cloudflare:workers";\n'+(interactive?'import {renderInteractiveDocument} from "../tpw-interactive-document";\n':'import {renderSignedDocument} from "../tpw-signed-document";\n')+s;
    s=replace(s,'__TPW_CI_SECRET__',token);
    const transport='r=await fetch(bridge,{headers:{Authorization:"Bearer "+secret,Accept:"application/json","Cache-Control":"no-store"'+(interactive?',"X-TPW-CI-View":key':'')+'},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(5000)})';
-   s=replace(s,transport,'r=await (nativeEnv as any).TPW_NATIVE_DTO.fetch(new Request(bridge,{method:"GET",headers:{Authorization:"Bearer "+secret,Accept:"application/json","Cache-Control":"no-store"}}))');
+   s=replace(s,transport,'r=await (nativeEnv as any).TPW_NATIVE_DTO.fetch(new Request(bridge,{method:"GET",headers:{Authorization:"Bearer "+secret,Accept:"application/json","Cache-Control":"no-store"'+(interactive?',"X-TPW-CI-View":key':'')+'}}))');
    const original=interactive?'return validateRendered(JSON.parse(s),key)':'return validateRendered(JSON.parse(s))';
    const render=interactive?'renderInteractiveDocument(dto,lang,view)':'renderSignedDocument(dto,lang)';
    const schema=interactive?'TPW_SIGNED_INTERACTIVE_V1':'TPW_SIGNED_RENDER_V1';
@@ -49,7 +49,7 @@ export default {async fetch(request:Request){
    const got=Buffer.from(req.headers.get('authorization')||''),want=Buffer.from('Bearer '+token);
    if(req.method!=='GET'||req.url!==fixed||got.length!==want.length||!timingSafeEqual(got,want)){counts.denied++;return new Resp(null,{status:403,headers:{'Cache-Control':'no-store'}})}
    counts.forwarded++;
-   try{const data=await fixture.readNative();assert.deepEqual(Object.keys(data).sort(),['dto','fault','schemaVersion']);const body=JSON.stringify(data);if(Buffer.byteLength(body)>2000000)throw Error('DTO_LIMIT');return new Resp(body,{headers:{'Cache-Control':'private, no-store','Content-Type':'application/json; charset=utf-8'}})}catch{return new Resp(null,{status:503,headers:{'Cache-Control':'no-store'}})}
+   try{const data=await fixture.readNative(req.headers.get("x-tpw-ci-view"));assert.deepEqual(Object.keys(data).sort(),['dto','fault','schemaVersion']);const body=JSON.stringify(data);if(Buffer.byteLength(body)>2000000)throw Error('DTO_LIMIT');return new Resp(body,{headers:{'Cache-Control':'private, no-store','Content-Type':'application/json; charset=utf-8'}})}catch{return new Resp(null,{status:503,headers:{'Cache-Control':'no-store'}})}
   };
   phase='WORKERD_BOOT';
   mf=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:3117,cf:false,workers:[{name:'tpw-native-ci-only',modulesRoot:tmp,modules:[{type:'ESModule',path:join(tmp,'worker.mjs')}],compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags??[],serviceBindings:{TPW_NATIVE_DTO:dtoOnly},outboundService:async()=>{counts.globalDenied++;return new Resp(null,{status:403})}}]}));

@@ -1,11 +1,11 @@
 /** CI presentation preferences only. Never authority, DTO, generation or source selection. */
-export type View={news:string;phone:string;left:string;right:string;diff:boolean;device?:string;story?:string;article?:string};
+export type View={news:string;phone:string;left:string;right:string;diff:boolean;device?:string;story?:string;article?:string;metadata?:true};
 const id=/^[a-f0-9]{64}$/;
 const malformedPercent=/%(?![a-fA-F0-9]{2})/;
 export function parseView(raw:string):View{
  if(raw.length>1024||malformedPercent.test(raw))throw Error("QUERY_LIMIT");
  const p=new URLSearchParams(raw),seen=new Set<string>();
- for(const [k,v] of p){if(!["news","phone","left","right","diff","device","story","article"].includes(k)||seen.has(k)||/[\u0000-\u001f\u007f\ufffd]/u.test(v))throw Error("QUERY_FIELD");seen.add(k)}
+ for(const [k,v] of p){if(!["news","phone","left","right","diff","device","story","article","metadata"].includes(k)||seen.has(k)||/[\u0000-\u001f\u007f\ufffd]/u.test(v))throw Error("QUERY_FIELD");seen.add(k)}
  const news=(p.get("news")??"").normalize("NFC").trim(),phone=(p.get("phone")??"").normalize("NFC").trim();
  // Framework URL serialization can obscure the original spelling. Reject
  // malformed percent-like text after one decode as well; never decode twice.
@@ -20,9 +20,10 @@ export function parseView(raw:string):View{
  if(story!==null&&(!/^[1-9][0-9]{0,15}-([1-9]|[12][0-9]|30)$/.test(story)||!Number.isSafeInteger(Number(story.split("-")[0]))||device!==null))throw Error("QUERY_VALUE");
  const article=p.get("article");
  if(article!==null&&(!/^news_[a-z0-9][a-z0-9_-]{5,90}$/.test(article)||device!==null||story!==null))throw Error("QUERY_VALUE");
- return {news,phone,left,right,diff:diff==="1",...(device===null?{}:{device}),...(story===null?{}:{story}),...(article===null?{}:{article})};
+ const metadata=p.get("metadata");if(metadata!==null&&(metadata!=="1"||article===null))throw Error("QUERY_VALUE");
+ return {news,phone,left,right,diff:diff==="1",...(metadata==="1"?{metadata:true as const}:{}),...(device===null?{}:{device}),...(story===null?{}:{story}),...(article===null?{}:{article})};
 }
 export function viewKey(v:View):string{
- const p=new URLSearchParams();p.set("news",v.news);p.set("phone",v.phone);p.set("left",v.left);p.set("right",v.right);p.set("diff",v.diff?"1":"0");if(v.device)p.set("device",v.device);if(v.story)p.set("story",v.story);if(v.article)p.set("article",v.article);return p.toString();
+ const p=new URLSearchParams();p.set("news",v.news);p.set("phone",v.phone);p.set("left",v.left);p.set("right",v.right);p.set("diff",v.diff?"1":"0");if(v.device)p.set("device",v.device);if(v.story)p.set("story",v.story);if(v.article)p.set("article",v.article);if(v.metadata)p.set("metadata","1");return p.toString();
 }
 export function contains(text:string,needle:string,lang:"tr"|"en"):boolean{return text.normalize("NFC").toLocaleLowerCase(lang).includes(needle.normalize("NFC").toLocaleLowerCase(lang))}
